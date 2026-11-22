@@ -39,6 +39,7 @@ setup(
             'state_relay = mrm1_mobile.state_relay:main',
             'cancel_relay = mrm1_mobile.cancel_relay:main',
             'nav_session = mrm1_mobile.nav_session:main',
+            'jetson_capture = mrm1_mobile.jetson_capture:main',
             'scan_pose_recorder = mrm1_mobile.scan_pose_recorder:main',
             'pose_capture_eval = mrm1_mobile.pose_capture:main',
         ],

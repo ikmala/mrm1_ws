@@ -1,0 +1,21 @@
+[Unit]
+Description=MRM1 ZED 2i RGB-D publisher LOKAL (tanpa stream Zenoh; untuk capture di Jetson)
+Documentation=file:/home/mrm1/mrm1_ws/docs/mesin_misi_jetson.md
+# Dua penerbit ZED tidak boleh berjalan bersamaan (satu kamera): memulai yang ini menghentikan yang Zenoh, dan sebaliknya.
+Conflicts=mrm1-camera-zenoh.service
+After=network-online.target nvargus-daemon.service
+
+[Service]
+User=mrm1
+WorkingDirectory=/home/mrm1/mrm1_ws
+Environment=HOME=/home/mrm1
+Environment=ROS_DOMAIN_ID=0
+ExecStartPre=/bin/sleep 3
+ExecStart=/bin/bash -lc "source /opt/ros/humble/setup.bash && source /home/mrm1/mrm1_ws/install/setup.bash && exec ros2 run mrm1_perception zed2i_rgbd_publisher --ros-args -p serial_number:=34654505 -p stream_enabled:=false"
+Restart=on-failure
+RestartSec=10
+KillSignal=SIGINT
+TimeoutStopSec=20
+SuccessExitStatus=130 SIGINT
+
+# SENGAJA tidak ada [Install]: kamera TIDAK menyala sendiri saat boot; dinyalakan oleh mesin misi atau operator (systemctl start mrm1-camera-local).

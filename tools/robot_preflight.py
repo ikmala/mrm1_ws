@@ -21,18 +21,28 @@ import json, subprocess, time
 def sh(cmd, timeout=15):
     try: return subprocess.run(['bash', '-lc', cmd], capture_output=True, text=True, timeout=timeout).stdout.strip()
     except Exception as e: return 'GALAT %s' % e
+def echo(topic, field=None, accept=None, tries=4):
+    # `ros2 topic echo --once` kadang kehilangan pesan saat penemuan; coba beberapa kali dan terima HANYA nilai yang valid.
+    cmd = 'timeout 5 ros2 topic echo --once %s %s 2>/dev/null | head -1' % (topic, ('--field ' + field) if field else '')
+    last = ''
+    for _ in range(tries):
+        last = sh(cmd)
+        if last and 'lost' not in last and (accept is None or accept(last)):
+            return last
+    return last
 r = {}
 r['uptime'] = sh('uptime -p')
-for s in ('mrm1-teleop-tcp-client', 'mrm1-telemetry-sender', 'mrm1-arm-tcp-client', 'mrm1-web-gateway', 'mrm1-nav-guard', 'mrm1-campus-firewall', 'mrm1-mobile-sensors', 'tailscaled', 'mrm1-camera-zenoh'):
+for s in ('mrm1-teleop-tcp-client', 'mrm1-telemetry-sender', 'mrm1-arm-tcp-client', 'mrm1-web-gateway', 'mrm1-nav-guard', 'mrm1-campus-firewall', 'mrm1-mobile-sensors', 'tailscaled', 'mrm1-camera-zenoh', 'mrm1-camera-local', 'mrm1-capture'):
     r['svc_' + s] = sh('systemctl is-active ' + s)
 r['cmd_vel_publishers'] = sh("ros2 topic info /cmd_vel -v 2>/dev/null | awk '/Publisher count/{p=1} /Subscription count/{p=0} p && $1==\"Node\" && $2==\"name:\"{print $3}' | tr '\n' ' '")
-r['cmd_vel_nilai'] = sh('timeout 4 ros2 topic echo --once /cmd_vel --field linear.x 2>/dev/null | head -1')
-r['manual_active'] = sh('timeout 4 ros2 topic echo --once /auto/manual_active --field data 2>/dev/null | head -1')
-r['guard'] = sh('timeout 5 ros2 topic echo --once /auto/guard_state --field data 2>/dev/null | head -1')
+r['cmd_vel_nilai'] = echo('/cmd_vel', 'linear.x', lambda v: v.replace('-', '').replace('.', '').isdigit())
+r['manual_active'] = echo('/auto/manual_active', 'data', lambda v: v in ('True', 'False'))
+r['guard'] = echo('/auto/guard_state', 'data', lambda v: v.startswith('{'))
 r['nav2_proses'] = sh("ps -eo args | grep -E 'nav2_|cmd_relay|state_relay|cancel_relay' | grep -v grep | wc -l")
 r['firewall_aturan'] = sh('sudo -n iptables -S INPUT 2>/dev/null | grep -c MRM1-CAMPUS') or '?'
 r['geofence_md5_peta'] = sh('md5sum ~/mrm1_ws/maps/peta_Greenhouse.pgm | cut -d" " -f1')
 r['geofence_json'] = sh('cat ~/mrm1_ws/maps/peta_Greenhouse_geofence.json 2>/dev/null')
+r['disk_bebas_gb'] = sh("df -BG --output=avail / | tail -1 | tr -dc '0-9'")
 r['wifi'] = sh("nmcli -t -f DEVICE,STATE dev | grep '^wl' | tr '\n' ' '")
 r['internet_ms'] = sh("ping -c 2 -W 2 1.1.1.1 2>/dev/null | tail -1 | cut -d'/' -f5")
 r['lidar_scan'] = sh('timeout 5 ros2 topic hz /scan 2>&1 | grep "average rate" | tail -1')
@@ -83,7 +93,10 @@ def main():
     add('geofence cocok dengan peta Jetson dan laptop', geo.get('map_md5') == r['geofence_md5_peta'] == local_md5, '%s / %s / %s' % (str(geo.get('map_md5'))[:6], r['geofence_md5_peta'][:6], local_md5[:6]))
     add('jam Jetson dan laptop selisih < 2 s', skew < 2.0, '%.1f s' % skew, must=False)
     add('WiFi Jetson tersambung', r['wifi'].count(':connected') >= 1, r['wifi'].strip(), must=False)
-    add('kamera mati (tidak membanjiri link)', r['svc_mrm1-camera-zenoh'] != 'active', r['svc_mrm1-camera-zenoh'], must=False)
+    camera_on = [n for n in ('mrm1-camera-zenoh', 'mrm1-camera-local') if r['svc_' + n] == 'active']
+    add('kamera mati (tidak membebani CPU/link)', not camera_on, ('AKTIF: ' + ', '.join(camera_on)) if camera_on else 'mati', must=False)
+    add('penyimpan capture lokal aktif', r['svc_mrm1-capture'] == 'active', r['svc_mrm1-capture'], must=False)
+    add('ruang disk Jetson >= 10 GB', r['disk_bebas_gb'].isdigit() and int(r['disk_bebas_gb']) >= 10, r['disk_bebas_gb'] + ' GB', must=False)
     width = max(len(c[0]) for c in checks)
     nogo = 0
     for name, ok, detail, must in checks:

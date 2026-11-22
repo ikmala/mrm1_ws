@@ -1,0 +1,18 @@
+[Unit]
+Description=MRM1 penyimpan capture RGB-D lokal di Jetson (jetson_capture)
+Documentation=file:/home/mrm1/mrm1_ws/docs/mesin_misi_jetson.md
+After=mrm1-teleop-tcp-client.service
+
+[Service]
+User=mrm1
+WorkingDirectory=/home/mrm1/mrm1_ws_auto
+# Hanya berlangganan topik kamera lokal dan menunggu perintah di /capture/command; tidak menggerakkan apa pun.  Data di ~/mrm1_data/captures.
+ExecStart=/bin/bash -lc 'source /home/mrm1/mrm1_ws_auto/ros_auto.sh >/dev/null 2>&1; exec ros2 run mrm1_mobile jetson_capture'
+Restart=always
+RestartSec=3
+KillSignal=SIGINT
+TimeoutStopSec=8
+SuccessExitStatus=130 SIGINT
+
+[Install]
+WantedBy=multi-user.target
