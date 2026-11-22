@@ -1,0 +1,15 @@
+[Unit]
+Description=MRM1: blokir koneksi masuk baru dari WiFi/jaringan kampus ke Jetson
+Documentation=file:/home/mrm1/mrm1_ws/docs/README.md
+After=network-pre.target
+Before=network.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/mrm1-campus-firewall apply
+ExecStop=/usr/local/sbin/mrm1-campus-firewall remove
+
+[Install]
+WantedBy=multi-user.target

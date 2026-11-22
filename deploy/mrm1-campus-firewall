@@ -1,0 +1,37 @@
+#!/bin/bash
+# MRM1: blokir koneksi MASUK BARU dari antarmuka WiFi (jaringan kampus) ke Jetson.  Idempoten.
+#   mrm1-campus-firewall apply | remove | status
+# Dibuka pada antarmuka WiFi (wl+): hanya balasan koneksi yang Jetson mulai sendiri (ESTABLISHED/RELATED), DHCP, ICMP (ping/diagnosa), dan UDP 41641 (Tailscale langsung).
+# Yang DITUTUP dari jaringan kampus: SSH (22), rpcbind (111), gateway (9091), dan penemuan/topik DDS ROS (UDP 7400 dan port dinamis; ROS_LOCALHOST_ONLY=0 di layanan).
+# TIDAK memengaruhi: kabel LAN robot (enP8p1s0), tailscale0, loopback.  Tanpa token: pengamanan di tingkat jaringan saja (permintaan operator 2026-11-22).
+CH=MRM1-CAMPUS
+IFACES='wl+'
+apply_one() {
+  local T=$1
+  $T -N $CH 2>/dev/null || true
+  $T -F $CH
+  $T -A $CH -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+  $T -A $CH -p udp --dport 41641 -j ACCEPT
+  if [ "$T" = iptables ]; then
+    $T -A $CH -p udp --dport 68 -j ACCEPT
+    $T -A $CH -p icmp -j ACCEPT
+  else
+    $T -A $CH -p udp --dport 546 -j ACCEPT
+    $T -A $CH -p ipv6-icmp -j ACCEPT
+  fi
+  $T -A $CH -j DROP
+  $T -C INPUT -i $IFACES -j $CH 2>/dev/null || $T -I INPUT 1 -i $IFACES -j $CH
+}
+remove_one() {
+  local T=$1
+  while $T -D INPUT -i $IFACES -j $CH 2>/dev/null; do :; done
+  $T -F $CH 2>/dev/null
+  $T -X $CH 2>/dev/null
+  return 0
+}
+case "$1" in
+  apply)  apply_one iptables; apply_one ip6tables; echo "firewall kampus DITERAPKAN" ;;
+  remove) remove_one iptables; remove_one ip6tables; echo "firewall kampus DIHAPUS" ;;
+  status) iptables -L $CH -v -n 2>&1 | head -12; iptables -S INPUT | head -3 ;;
+  *) echo "pakai: $0 apply|remove|status"; exit 2 ;;
+esac
