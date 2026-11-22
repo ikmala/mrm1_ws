@@ -1,0 +1,41 @@
+# Repositori kode dan konfigurasi MRM1 (dibuat 2026-11-22).  DAFTAR PUTIH: semua di tingkat atas diabaikan kecuali yang dikecualikan di bawah.
+# Data berat (captures, hasil, foto, model, backup_*, build, install, log) TIDAK boleh masuk.
+/*
+!/.gitignore
+!/src/
+!/tools/
+!/config/
+!/docs/
+!/deploy/
+!/maps/
+!/*.md
+
+# src/mrm1_dashboard adalah symlink ke repositori MRM1 (~/MRM1/backend) yang punya riwayat sendiri
+/src/mrm1_dashboard
+
+# RAHASIA: token asli tidak boleh masuk riwayat; hanya *.env.example (placeholder) yang dilacak
+*.env
+!*.env.example
+*.pem
+*.key
+id_rsa*
+
+# artefak dan berkas turunan
+build/
+install/
+log/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+*.bak
+*.bak-*
+*.orig
+
+# model dan data besar
+*.pt
+*.engine
+*.onnx
+*.npz
+/maps/cadangan/
+*.ply

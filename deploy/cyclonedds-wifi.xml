@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Local ROS 2 discovery uses Wi-Fi; Tailscale remains for TCP only. -->
+<CycloneDDS>
+  <Domain>
+    <General>
+      <Interfaces>
+        <NetworkInterface address="192.168.198.190" multicast="true" />
+      </Interfaces>
+    </General>
+  </Domain>
+</CycloneDDS>

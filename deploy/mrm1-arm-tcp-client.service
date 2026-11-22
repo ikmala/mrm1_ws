@@ -1,0 +1,19 @@
+[Unit]
+Description=MRM1 guarded reverse TCP arm client (Jetson -> laptop)
+Wants=network-online.target
+After=network-online.target tailscaled.service mrm1-arm-driver.service
+Requires=mrm1-arm-driver.service
+
+[Service]
+Type=simple
+User=mrm1
+WorkingDirectory=/home/mrm1/mrm1_ws
+EnvironmentFile=-/etc/mrm1/teleop.env
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /home/mrm1/mrm1_ws/install/setup.bash && exec ros2 run mrm1_arm arm_tcp_client --ros-args -p arm_hosts:=[100.65.166.116] -p arm_port:=51004'
+Restart=always
+RestartSec=3
+KillSignal=SIGINT
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

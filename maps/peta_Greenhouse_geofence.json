@@ -1,0 +1,32 @@
+{
+ "frame_id": "map",
+ "polygon": [
+  [
+   -4.809999999999999,
+   -1.9100000000000001
+  ],
+  [
+   -3.259999999999999,
+   -6.96
+  ],
+  [
+   2.240000000000002,
+   -5.21
+  ],
+  [
+   1.0900000000000016,
+   -0.009999999999999787
+  ],
+  [
+   -4.609999999999999,
+   -1.7599999999999998
+  ]
+ ],
+ "map_yaml": "peta_Greenhouse.yaml",
+ "map_md5": "de1b86fc7236504cda5a87f73a748fb8",
+ "clearance_m": 0.3,
+ "free_cells": 6927,
+ "area_m2": 31.93,
+ "note": "DIBUAT OTOMATIS dari lambung cembung wilayah bebas terbesar. WAJIB diperiksa operator lewat pratinjau sebelum dipakai.",
+ "reviewed": false
+}

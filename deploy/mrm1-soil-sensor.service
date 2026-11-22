@@ -1,0 +1,17 @@
+[Unit]
+Description=MRM1 soil NPK sensor (RS485 Modbus)
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=ROS_DOMAIN_ID=0
+Environment=ROS_LOCALHOST_ONLY=0
+WorkingDirectory=/home/mrm1/mrm1_ws
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /home/mrm1/mrm1_ws/install/setup.bash && exec python3 /home/mrm1/mrm1_ws/soil_sensor_bridge.py --ros-args -p serial_port:=/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0'
+Restart=always
+RestartSec=3
+KillSignal=SIGINT
+TimeoutStopSec=10
+
+[Install]
+WantedBy=default.target

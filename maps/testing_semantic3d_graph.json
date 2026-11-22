@@ -1,0 +1,15 @@
+{
+  "format": "mrm1_semantic_map_bundle/v1",
+  "map_frame": "map",
+  "mapping_mode": "classless_global",
+  "map_2d": {
+    "yaml": "testing.yaml",
+    "occupancy_image": "testing.pgm"
+  },
+  "map_3d": {
+    "pointcloud": "testing_semantic3d.ply",
+    "point_count": 50116,
+    "colour": "rgb"
+  },
+  "classes": {}
+}

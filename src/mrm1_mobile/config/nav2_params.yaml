@@ -1,0 +1,349 @@
+amcl:
+  ros__parameters:
+    use_sim_time: false
+    alpha1: 0.2
+    alpha2: 0.2
+    alpha3: 0.2
+    alpha4: 0.2
+    alpha5: 0.2
+    base_frame_id: "base_footprint"
+    beam_skip_distance: 0.5
+    beam_skip_error_threshold: 0.9
+    beam_skip_threshold: 0.3
+    do_beamskip: false
+    global_frame_id: "map"
+    lambda_short: 0.1
+    laser_likelihood_max_dist: 2.0
+    laser_max_range: 20.0
+    laser_min_range: -1.0
+    laser_model_type: "likelihood_field"
+    max_beams: 60
+    # max_particles/min_particles 800/200 cukup untuk ruangan indoor kecil.
+    # Jangan dinaikkan tanpa alasan kuat -- makin besar, makin berat per-scan,
+    # dan beban berat terus-menerus adalah pemicu utama race freeze AMCL yang
+    # pernah kita temukan (lihat catatan update_min_a/d di bawah).
+    max_particles: 800
+    min_particles: 200
+    odom_frame_id: "odom"
+    pf_err: 0.05
+    pf_z: 0.99
+    recovery_alpha_fast: 0.0
+    recovery_alpha_slow: 0.0
+    resample_interval: 2
+    robot_model_type: "nav2_amcl::DifferentialMotionModel"
+    save_pose_rate: 0.5
+    sigma_hit: 0.2
+    tf_broadcast: true
+    # 1.0 detik: cukup untuk toleransi jitter TF normal. JANGAN dibesarkan
+    # jadi puluhan detik "biar aman" -- itu membuat AMCL mem-broadcast TF
+    # map->odom bertanggal JAUH ke masa depan, yang merusak SEMUA lookup TF
+    # real-time lain di sistem (pernah terjadi: transform_tolerance 30.0
+    # bikin robot tidak bisa dinavigasi sama sekali walau goal "diterima").
+    transform_tolerance: 1.0
+    # update_min_a/d: 0.05 -- JANGAN diset 0.0.
+    # 0.0 memaksa AMCL memproses PENUH setiap scan masuk (30Hz) tanpa henti,
+    # bahkan saat robot diam. Beban konstan maksimum ini memicu race
+    # langka di rclcpp Executor / FastDDS (missed-wakeup di wait_for_work())
+    # yang bikin AMCL freeze total setelah beberapa saat. 0.05 (default
+    # Nav2) sudah cukup sensitif untuk robot indoor kecil ini dan terbukti
+    # jauh lebih stabil lewat pengujian panjang.
+    update_min_a: 0.05
+    update_min_d: 0.05
+    z_hit: 0.5
+    z_max: 0.05
+    z_rand: 0.5
+    z_short: 0.05
+    scan_topic: scan
+
+amcl_map_client:
+  ros__parameters:
+    use_sim_time: false
+
+amcl_rclcpp_node:
+  ros__parameters:
+    use_sim_time: false
+
+map_server:
+  ros__parameters:
+    use_sim_time: false
+    yaml_filename: ""
+
+lifecycle_manager_localization:
+  ros__parameters:
+    use_sim_time: false
+    autostart: true
+    node_names: ["map_server", "amcl"]
+
+controller_server:
+  ros__parameters:
+    use_sim_time: false
+    # DIKALIBRASI 2026-10-17: diturunkan dari 20.0 -> 10.0. Laptop operator
+    # menjalankan Nav2+SLAM+gateway+dashboard Electron (live 3D) sekaligus;
+    # log menunjukkan control loop cuma dapat ~7.6-15Hz nyata, jauh di bawah
+    # target 20Hz -- memicu "Failed to make progress" & goal ABORTED meski
+    # robot sebenarnya cuma kekurangan jatah CPU, bukan macet/nabrak jalan
+    # buntu. 10Hz lebih realistis dicapai konsisten di beban saat ini.
+    controller_frequency: 10.0
+    min_x_velocity_threshold: 0.001
+    min_y_velocity_threshold: 0.5
+    min_theta_velocity_threshold: 0.001
+    failure_tolerance: 0.3
+    progress_checker_plugin: "progress_checker"
+    goal_checker_plugins: ["general_goal_checker"]
+    controller_plugins: ["FollowPath"]
+
+    progress_checker:
+      plugin: "nav2_controller::SimpleProgressChecker"
+      required_movement_radius: 0.5
+      movement_time_allowance: 10.0
+
+    general_goal_checker:
+      stateful: true
+      plugin: "nav2_controller::SimpleGoalChecker"
+      xy_goal_tolerance: 0.15
+      yaw_goal_tolerance: 0.25
+
+    FollowPath:
+      plugin: "dwb_core::DWBLocalPlanner"
+      debug_trajectory_details: true
+      min_vel_x: 0.0
+      min_vel_y: 0.0
+      # DIKALIBRASI 2026-10-13: dinaikkan 100% (2x) dari nilai asli 0.3/1.0
+      # atas permintaan user (gantikan kenaikan 20% sebelumnya). acc_lim/
+      # decel_lim TIDAK ikut dinaikkan -- robot lebih lama mencapai
+      # kecepatan baru, bukan masalah.
+      max_vel_x: 0.6
+      max_vel_y: 0.0
+      max_vel_theta: 2.0
+      min_speed_xy: 0.0
+      max_speed_xy: 0.6
+      min_speed_theta: 0.0
+      acc_lim_x: 1.5
+      acc_lim_y: 0.0
+      acc_lim_theta: 2.0
+      decel_lim_x: -1.5
+      decel_lim_y: 0.0
+      decel_lim_theta: -2.0
+      vx_samples: 20
+      vy_samples: 0
+      vtheta_samples: 20
+      sim_time: 1.5
+      linear_granularity: 0.05
+      angular_granularity: 0.025
+      transform_tolerance: 0.3
+      xy_goal_tolerance: 0.15
+      trans_stopped_velocity: 0.05
+      short_circuit_trajectory_evaluation: true
+      stateful: true
+      critics:
+        [
+          "RotateToGoal",
+          "Oscillation",
+          "BaseObstacle",
+          "GoalAlign",
+          "PathAlign",
+          "PathDist",
+          "GoalDist",
+        ]
+      BaseObstacle.scale: 0.02
+      PathAlign.scale: 32.0
+      GoalAlign.scale: 24.0
+      PathAlign.forward_point_distance: 0.1
+      GoalAlign.forward_point_distance: 0.1
+      PathDist.scale: 32.0
+      GoalDist.scale: 24.0
+      RotateToGoal.scale: 32.0
+      RotateToGoal.slowing_factor: 5.0
+      RotateToGoal.lookahead_time: -1.0
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      use_sim_time: false
+      update_frequency: 5.0
+      publish_frequency: 2.0
+      global_frame: odom
+      robot_base_frame: base_footprint
+      rolling_window: true
+      width: 3
+      height: 3
+      resolution: 0.05
+      robot_radius: 0.25
+      plugins: ["voxel_layer", "inflation_layer"]
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 3.0
+        # DIKALIBRASI 2026-10-13: diturunkan dari 0.4 -> 0.25 (samakan dengan
+        # robot_radius) atas permintaan user -- 0.4 dinilai terlalu lebar
+        # untuk greenhouse yang gang-nya sempit. TAPI 0.25 ternyata masih
+        # SEDIKIT lebih kecil dari inscribed radius footprint robot asli
+        # (0.255, dihitung Nav2 dari footprint polygon, bukan cuma
+        # robot_radius bulat) -- warning berulang di log tiap cycle costmap.
+        # Dinaikkan tipis ke 0.3 supaya aman di atas 0.255.
+        # DIKALIBRASI 2026-10-17: diturunkan lagi ke 0.1 atas permintaan user
+        # -- gang greenhouse makin sempit dari yang diasumsikan. CATATAN:
+        # 0.1 < inscribed radius robot (0.255) jadi warning costmap akan
+        # muncul lagi tiap cycle; ini KOSMETIK (Nav2 tetap menolak path yang
+        # benar-benar menabrak lewat lethal cost, bukan dari inflation
+        # gradient), tapi margin aman di sekitar rintangan jadi SANGAT tipis.
+        # 2026-11-17: dinaikkan 0.1 -> 0.30 (> inscribed radius 0.255). Dengan 0.1 perencana menganggap celah 0.45 m antar polybag
+        # bisa dilalui (rute lurus menembus baris polybag, tubuh robot beririsan 14 cm dengan polybag). Semua stasiun misi tetap terjangkau.
+        inflation_radius: 0.30
+      voxel_layer:
+        plugin: "nav2_costmap_2d::VoxelLayer"
+        enabled: true
+        publish_voxel_map: true
+        origin_z: 0.0
+        z_resolution: 0.05
+        z_voxels: 16
+        max_obstacle_height: 2.0
+        mark_threshold: 0
+        observation_sources: scan
+        scan:
+          topic: /scan
+          max_obstacle_height: 2.0
+          clearing: true
+          marking: true
+          data_type: "LaserScan"
+          raytrace_max_range: 3.0
+          raytrace_min_range: 0.0
+          obstacle_max_range: 2.5
+          obstacle_min_range: 0.0
+      always_send_full_costmap: true
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      use_sim_time: false
+      update_frequency: 1.0
+      publish_frequency: 1.0
+      global_frame: map
+      robot_base_frame: base_footprint
+      robot_radius: 0.25
+      resolution: 0.05
+      track_unknown_space: true
+      plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: true
+        observation_sources: scan
+        scan:
+          topic: /scan
+          max_obstacle_height: 2.0
+          clearing: true
+          marking: true
+          data_type: "LaserScan"
+          raytrace_max_range: 3.0
+          raytrace_min_range: 0.0
+          obstacle_max_range: 2.5
+          obstacle_min_range: 0.0
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_subscribe_transient_local: true
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 3.0
+        # DIKALIBRASI 2026-10-13: lihat catatan sama di local_costmap di atas.
+        # DIKALIBRASI 2026-10-17: lihat catatan sama (0.3 -> 0.1) di local_costmap.
+        # 2026-11-17: dinaikkan 0.1 -> 0.30 (> inscribed radius 0.255). Dengan 0.1 perencana menganggap celah 0.45 m antar polybag
+        # bisa dilalui (rute lurus menembus baris polybag, tubuh robot beririsan 14 cm dengan polybag). Semua stasiun misi tetap terjangkau.
+        inflation_radius: 0.30
+      always_send_full_costmap: true
+
+planner_server:
+  ros__parameters:
+    use_sim_time: false
+    # DIKALIBRASI 2026-10-17: lihat catatan controller_frequency di atas --
+    # 20Hz tidak realistis di beban CPU laptop saat ini, bukan bug planner.
+    expected_planner_frequency: 10.0
+    planner_plugins: ["GridBased"]
+    GridBased:
+      plugin: "nav2_navfn_planner/NavfnPlanner"
+      tolerance: 0.5
+      use_astar: false
+      allow_unknown: true
+
+smoother_server:
+  ros__parameters:
+    use_sim_time: false
+    smoother_plugins: ["simple_smoother"]
+    simple_smoother:
+      plugin: "nav2_smoother::SimpleSmoother"
+      tolerance: 1.0e-10
+      max_its: 1000
+      do_refinement: true
+
+behavior_server:
+  ros__parameters:
+    use_sim_time: false
+    local_costmap_topic: local_costmap/costmap_raw
+    global_costmap_topic: global_costmap/costmap_raw
+    local_footprint_topic: local_costmap/published_footprint
+    global_footprint_topic: global_costmap/published_footprint
+    cycle_frequency: 10.0
+    behavior_plugins: ["spin", "backup", "wait"]
+    spin:
+      plugin: "nav2_behaviors/Spin"
+    backup:
+      plugin: "nav2_behaviors/BackUp"
+    wait:
+      plugin: "nav2_behaviors/Wait"
+    global_frame: odom
+    robot_base_frame: base_footprint
+    transform_tolerance: 0.3
+    simulate_ahead_time: 2.0
+    max_rotational_vel: 1.0
+    min_rotational_vel: 0.4
+    rotational_acc_lim: 3.2
+
+bt_navigator:
+  ros__parameters:
+    use_sim_time: false
+    global_frame: map
+    robot_base_frame: base_footprint
+    odom_topic: /odom
+    bt_loop_duration: 10
+    default_server_timeout: 20
+
+waypoint_follower:
+  ros__parameters:
+    use_sim_time: false
+    loop_rate: 20
+    stop_on_failure: false
+    waypoint_task_executor_plugin: "wait_at_waypoint"
+    wait_at_waypoint:
+      plugin: "nav2_waypoint_follower::WaitAtWaypoint"
+      enabled: true
+      waypoint_pause_duration: 200
+
+velocity_smoother:
+  ros__parameters:
+    use_sim_time: false
+    # DIKALIBRASI 2026-10-17: samakan dengan controller_frequency (20 -> 10)
+    # supaya tidak mencoba smoothing lebih cepat dari rate /cmd_vel asli.
+    smoothing_frequency: 10.0
+    scale_velocities: false
+    feedback: "OPEN_LOOP"
+    max_velocity: [0.3, 0.0, 1.0]
+    min_velocity: [-0.3, 0.0, -1.0]
+    max_accel: [1.5, 0.0, 2.0]
+    max_decel: [-1.5, 0.0, -2.0]
+    odom_topic: /odom
+    odom_duration: 0.1
+    deadband_velocity: [0.0, 0.0, 0.0]
+    velocity_timeout: 1.0
+
+lifecycle_manager_navigation:
+  ros__parameters:
+    use_sim_time: false
+    autostart: true
+    node_names:
+      [
+        "controller_server",
+        "planner_server",
+        "smoother_server",
+        "behavior_server",
+        "bt_navigator",
+        "waypoint_follower",
+        "velocity_smoother",
+      ]

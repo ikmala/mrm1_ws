@@ -1,0 +1,48 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Cell Size: 1
+      Plane Cell Count: 20
+      Reference Frame: map
+    - Class: rviz_default_plugins/Map
+      Name: Peta 2D greenhouse
+      Enabled: true
+      Topic:
+        Value: /semantic_map/grid
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+      Color Scheme: map
+      Alpha: 0.8
+      Draw Behind: true
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Semantic plant map
+      Enabled: true
+      Topic:
+        Value: /semantic_map/saved_pointcloud
+        Durability Policy: Volatile
+        Reliability Policy: Reliable
+      Color Transformer: RGB8
+      Style: Points
+      Size (Pixels): 3
+      Decay Time: 0
+  Global Options:
+    Fixed Frame: map
+    Background Color: 48; 48; 48
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 12
+      Focal Point: {X: -1.5, Y: -3.5, Z: 0.3}
+      Pitch: 0.75
+      Yaw: 0.8
+Window Geometry:
+  Width: 1400
+  Height: 900

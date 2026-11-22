@@ -1,0 +1,17 @@
+[Unit]
+Description=MRM1 physical arm driver (OpenRB micro-ROS only)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=mrm1
+WorkingDirectory=/home/mrm1/mrm1_ws
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /home/mrm1/mrm1_ws/install/setup.bash && [ -f /home/mrm1/microros_ws/install/setup.bash ] && source /home/mrm1/microros_ws/install/setup.bash; exec ros2 launch mrm1_arm arm.launch.py mode:=real with_rsp:=false'
+Restart=always
+RestartSec=3
+KillSignal=SIGINT
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

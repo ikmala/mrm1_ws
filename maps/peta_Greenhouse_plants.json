@@ -1,0 +1,409 @@
+{
+  "format": "mrm1_plant_registry/v1",
+  "map_yaml": "/home/ais/mrm1_ws/maps/peta_Greenhouse.yaml",
+  "frame_id": "map",
+  "note": "x,y = pusat polybag (m, frame map); view_yaw = arah pandang kamera saat scan (rad)",
+  "plants": [
+    {
+      "id": "GHB-R1-01",
+      "row": "GHB-R1",
+      "x": -0.389,
+      "y": -0.553,
+      "view_yaw": 1.8985,
+      "opposite": {
+        "x": -0.621,
+        "y": 0.129,
+        "yaw": -1.2431,
+        "clearance": 0.0,
+        "ok": false,
+        "use": false
+      }
+    },
+    {
+      "id": "GHB-R1-02",
+      "row": "GHB-R1",
+      "x": -1.024,
+      "y": -0.81,
+      "view_yaw": 1.9196,
+      "opposite": {
+        "x": -1.27,
+        "y": -0.133,
+        "yaw": -1.222,
+        "clearance": 0.0,
+        "ok": false,
+        "use": false
+      }
+    },
+    {
+      "id": "GHB-R1-03",
+      "row": "GHB-R1",
+      "x": -1.896,
+      "y": -1.017,
+      "view_yaw": 1.9191,
+      "opposite": {
+        "x": -2.142,
+        "y": -0.34,
+        "yaw": -1.2225,
+        "clearance": 0.0,
+        "ok": false,
+        "use": false
+      }
+    },
+    {
+      "id": "GHB-R1-04",
+      "row": "GHB-R1",
+      "x": -2.567,
+      "y": -1.303,
+      "view_yaw": 1.9138,
+      "opposite": {
+        "x": -2.809,
+        "y": -0.625,
+        "yaw": -1.2278,
+        "clearance": 0.0,
+        "ok": false,
+        "use": false
+      }
+    },
+    {
+      "id": "GHB-R1-05",
+      "row": "GHB-R1",
+      "x": -3.231,
+      "y": -1.581,
+      "view_yaw": 1.9112,
+      "opposite": {
+        "x": -3.471,
+        "y": -0.902,
+        "yaw": -1.2304,
+        "clearance": 0.0,
+        "ok": false,
+        "use": false
+      }
+    },
+    {
+      "id": "GHB-R1-06",
+      "row": "GHB-R1",
+      "x": -4.089,
+      "y": -1.817,
+      "view_yaw": 1.8879,
+      "opposite": {
+        "x": -4.314,
+        "y": -1.133,
+        "yaw": -1.2537,
+        "clearance": 0.0,
+        "ok": false,
+        "use": false
+      }
+    },
+    {
+      "id": "GHB-R2-01",
+      "row": "GHB-R2",
+      "x": 0.14,
+      "y": -2.339,
+      "view_yaw": 1.8978,
+      "via": [
+        [
+          0.3,
+          -1.441
+        ],
+        [
+          0.805,
+          -2.779
+        ]
+      ],
+      "opposite": {
+        "x": -0.091,
+        "y": -1.657,
+        "yaw": -1.2438,
+        "clearance": 0.45,
+        "ok": true,
+        "use": true
+      }
+    },
+    {
+      "id": "GHB-R2-02",
+      "row": "GHB-R2",
+      "x": -0.639,
+      "y": -2.653,
+      "view_yaw": 1.8871,
+      "opposite": {
+        "x": -0.863,
+        "y": -1.969,
+        "yaw": -1.2545,
+        "clearance": 0.45,
+        "ok": true,
+        "use": true
+      }
+    },
+    {
+      "id": "GHB-R2-03",
+      "row": "GHB-R2",
+      "x": -1.431,
+      "y": -2.91,
+      "view_yaw": 1.9115,
+      "opposite": {
+        "x": -1.672,
+        "y": -2.231,
+        "yaw": -1.2301,
+        "clearance": 0.46,
+        "ok": true,
+        "use": true
+      }
+    },
+    {
+      "id": "GHB-R2-04",
+      "row": "GHB-R2",
+      "x": -2.26,
+      "y": -3.096,
+      "view_yaw": 1.8975,
+      "opposite": {
+        "x": -2.491,
+        "y": -2.414,
+        "yaw": -1.2441,
+        "clearance": 0.51,
+        "ok": true,
+        "use": true
+      }
+    },
+    {
+      "id": "GHB-R2-05",
+      "row": "GHB-R2",
+      "x": -2.839,
+      "y": -3.346,
+      "view_yaw": 1.9252,
+      "opposite": {
+        "x": -3.089,
+        "y": -2.671,
+        "yaw": -1.2164,
+        "clearance": 0.47,
+        "ok": true,
+        "use": true
+      }
+    },
+    {
+      "id": "GHB-R2-06",
+      "row": "GHB-R2",
+      "x": -3.66,
+      "y": -3.489,
+      "view_yaw": 1.8925,
+      "opposite": {
+        "x": -3.888,
+        "y": -2.806,
+        "yaw": -1.2491,
+        "clearance": 0.47,
+        "ok": true,
+        "use": true
+      }
+    },
+    {
+      "id": "GHB-R3-01",
+      "row": "GHB-R3",
+      "x": 0.569,
+      "y": -3.796,
+      "view_yaw": 1.9196,
+      "via": [
+        [
+          0.843,
+          -3.019
+        ],
+        [
+          1.196,
+          -4.155
+        ]
+      ],
+      "opposite": {
+        "x": 0.323,
+        "y": -3.119,
+        "yaw": -1.222,
+        "clearance": 0.47,
+        "ok": true,
+        "use": true
+      }
+    },
+    {
+      "id": "GHB-R3-02",
+      "row": "GHB-R3",
+      "x": -0.267,
+      "y": -4.139,
+      "view_yaw": 1.9314,
+      "opposite": {
+        "x": -0.521,
+        "y": -3.465,
+        "yaw": -1.2102,
+        "clearance": 0.51,
+        "ok": true,
+        "use": true
+      }
+    },
+    {
+      "id": "GHB-R3-03",
+      "row": "GHB-R3",
+      "x": -1.01,
+      "y": -4.267,
+      "view_yaw": 1.9013,
+      "opposite": {
+        "x": -1.244,
+        "y": -3.586,
+        "yaw": -1.2403,
+        "clearance": 0.47,
+        "ok": true,
+        "use": true
+      }
+    },
+    {
+      "id": "GHB-R3-04",
+      "row": "GHB-R3",
+      "x": -1.739,
+      "y": -4.481,
+      "view_yaw": 1.9019,
+      "opposite": {
+        "x": -1.973,
+        "y": -3.8,
+        "yaw": -1.2397,
+        "clearance": 0.51,
+        "ok": true,
+        "use": true
+      }
+    },
+    {
+      "id": "GHB-R3-05",
+      "row": "GHB-R3",
+      "x": -2.296,
+      "y": -4.781,
+      "view_yaw": 1.8549,
+      "opposite": {
+        "x": -2.498,
+        "y": -4.09,
+        "yaw": -1.2867,
+        "clearance": 0.45,
+        "ok": true,
+        "use": true
+      }
+    },
+    {
+      "id": "GHB-R3-06",
+      "row": "GHB-R3",
+      "x": -3.146,
+      "y": -4.974,
+      "view_yaw": 1.9021,
+      "opposite": {
+        "x": -3.38,
+        "y": -4.293,
+        "yaw": -1.2395,
+        "clearance": 0.46,
+        "ok": true,
+        "use": true
+      }
+    },
+    {
+      "id": "GHB-R4-01",
+      "row": "GHB-R4",
+      "x": 1.554,
+      "y": -5.339,
+      "view_yaw": -1.1619,
+      "via": [
+        [
+          1.121,
+          -4.582
+        ]
+      ],
+      "opposite": {
+        "x": 1.84,
+        "y": -6.0,
+        "yaw": 1.9797,
+        "clearance": 0.0,
+        "ok": false,
+        "use": false
+      }
+    },
+    {
+      "id": "GHB-R4-02",
+      "row": "GHB-R4",
+      "x": 0.854,
+      "y": -5.567,
+      "view_yaw": -1.1354,
+      "opposite": {
+        "x": 1.158,
+        "y": -6.22,
+        "yaw": 2.0062,
+        "clearance": 0.0,
+        "ok": false,
+        "use": false
+      }
+    },
+    {
+      "id": "GHB-R4-03",
+      "row": "GHB-R4",
+      "x": 0.254,
+      "y": -5.724,
+      "view_yaw": -1.1693,
+      "opposite": {
+        "x": 0.535,
+        "y": -6.387,
+        "yaw": 1.9723,
+        "clearance": 0.0,
+        "ok": false,
+        "use": false
+      }
+    },
+    {
+      "id": "GHB-R4-04",
+      "row": "GHB-R4",
+      "x": -0.446,
+      "y": -5.939,
+      "view_yaw": -1.1845,
+      "opposite": {
+        "x": -0.175,
+        "y": -6.606,
+        "yaw": 1.9571,
+        "clearance": 0.0,
+        "ok": false,
+        "use": false
+      }
+    },
+    {
+      "id": "GHB-R4-05",
+      "row": "GHB-R4",
+      "x": -1.196,
+      "y": -6.181,
+      "view_yaw": -1.213,
+      "opposite": {
+        "x": -0.944,
+        "y": -6.855,
+        "yaw": 1.9286,
+        "clearance": 0.0,
+        "ok": false,
+        "use": false
+      }
+    },
+    {
+      "id": "GHB-R4-06",
+      "row": "GHB-R4",
+      "x": -1.76,
+      "y": -6.381,
+      "view_yaw": -1.239,
+      "opposite": {
+        "x": -1.525,
+        "y": -7.062,
+        "yaw": 1.9026,
+        "clearance": 0.0,
+        "ok": false,
+        "use": false
+      }
+    },
+    {
+      "id": "GHB-R4-07",
+      "row": "GHB-R4",
+      "x": -2.567,
+      "y": -6.61,
+      "view_yaw": -1.2278,
+      "opposite": {
+        "x": -2.325,
+        "y": -7.288,
+        "yaw": 1.9138,
+        "clearance": 0.0,
+        "ok": false,
+        "use": false
+      }
+    }
+  ]
+}

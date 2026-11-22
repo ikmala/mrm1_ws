@@ -1,0 +1,18 @@
+[Unit]
+Description=MRM1 laptop dashboard and safe local pipeline controller
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ais
+WorkingDirectory=/home/ais/mrm1_ws
+Environment=RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+Environment=CYCLONEDDS_URI=file:///etc/mrm1/cyclonedds-wifi.xml
+EnvironmentFile=-/etc/mrm1/teleop.env
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /home/ais/mrm1_ws/install/setup.bash && exec ros2 run mrm1_dashboard web_gateway --ros-args -p deployment_role:=laptop -p edge_gateway_url:=http://192.168.198.199:9091 -p workspace_setup_bash:=/home/ais/mrm1_ws/install/setup.bash'
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,36 @@
+/**:
+  ros__parameters:
+    # Topic lokal dari rgbd_zenoh_receiver; tidak ada DDS Jetson -> laptop.
+    rgb_topic: /semantic_transport/rgb
+    depth_topic: /semantic_transport/depth
+    camera_info_topic: /semantic_transport/camera_info
+    map_frame: map
+
+    # Peta 3D global tanpa kelas: point cloud memakai RGB asli + depth dan
+    # disatukan sebagai voxel di frame map.  SAM tetap hanya untuk overlay.
+    mapping_mode: classless_global
+
+    # SAM otomatis tanpa YOLO maupun label objek.
+    segmentation_mode: automatic
+    semantic_labels: ["melon fruit", "melon stem", "leaf", "road"]
+    detector_model_path: /home/ais/mrm1_ws/yolov8s-worldv2.pt
+    sam_checkpoint: /home/ais/models/sam_vit_b_01ec64.pth
+    sam_model_type: vit_b
+    device: cuda
+    box_threshold: 0.30
+    sam_points_per_side: 16
+    sam_max_masks: 32
+    publish_sam_overlay: true
+    run_dbl_gng: false
+
+    # GTX 1050: mulai 1 Hz agar GPU tetap stabil, naikkan setelah validasi.
+    process_hz: 1.0
+    max_points_per_class: 1800
+    max_points_per_frame: 5000
+    publish_depth_preview: false
+    voxel_size_m: 0.05
+    max_voxels_per_class: 12000
+    max_global_voxels: 150000
+    max_graph_points: 2000
+    gng_max_nodes: 48
+    gng_epochs: 40

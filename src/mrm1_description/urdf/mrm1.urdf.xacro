@@ -1,0 +1,351 @@
+<?xml version="1.0"?>
+<robot name="mrm1" xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <xacro:include filename="$(find mrm1_description)/urdf/arm/arm_links.urdf.xacro"/>
+
+  <!-- ===== DIMENSI BASE =====
+       Diukur ulang 2026-09-08 dari chassis Hiwonder tracked-wheel yang baru
+       (base lama 4-roda+caster sudah tidak dipakai). base_length/width/height
+       hasil ukur langsung (31.5 x 25 x 9.5 cm). wheel_radius = radius
+       sprocket penggerak, sama dengan bridge motor (dikalibrasi empiris via
+       tes maju); kalau dikalibrasi ulang di node odom bridge, sesuaikan
+       juga nilai di sini.
+       wheel_separation (jarak antar SUMBU track kiri-kanan) BELUM diukur
+       fisik langsung, didekati dari base_width dikurangi wheel_width
+       (asumsi track terpasang rata dgn sisi luar base). Ini CUMA
+       mempengaruhi visual/collision roda di RViz & fisika Gazebo, BUKAN
+       akurasi Nav2 (yang pakai footprint, bukan geometri roda);
+       koreksi manual kalau track ternyata tidak rata dgn sisi luar. -->
+  <xacro:property name="base_length"      value="0.31"/>
+  <xacro:property name="base_width"       value="0.25"/>
+  <xacro:property name="base_height"      value="0.095"/>
+  <xacro:property name="wheel_radius"     value="0.02864"/>
+  <xacro:property name="wheel_width"      value="0.06"/>
+  <xacro:property name="wheel_separation" value="0.31"/>
+  <!-- Base (dimensi, roda, Nav2) SENGAJA tidak diubah. Hanya letak tiang = kerangka
+       {0} lengan yang diukur ulang 2026-10-21: rangka 30 cm, tiang di tengah lebar,
+       13 cm dari muka depan (x = +0.02 dari pusat), atas base 9 cm dari tanah. -->
+  <xacro:property name="mast_x"           value="0.02"/>
+  <xacro:property name="mast_z"           value="${0.09 - wheel_radius}"/>
+  <xacro:property name="track_length"     value="${base_length * 0.85}"/>
+  <xacro:property name="drive_x"          value="0"/>
+  <xacro:property name="laser_x"          value="0.11"/>
+  <xacro:property name="laser_z"          value="0.115"/>
+  <xacro:property name="mast_h"           value="0.51"/>  <!-- tiang 60 cm dari tanah (diukur 2026-10-21) -->
+  <xacro:property name="mast_w"           value="0.06"/>
+  <!-- Ekstrinsik kamera (Pers. 3.6): satu sumber di config/camera_extrinsic.yaml,
+       juga dibaca remote_joint_state_merger. Ubah lewat kalibrasi, bukan di sini. -->
+  <xacro:property name="cam" value="${xacro.load_yaml('$(find mrm1_description)/config/camera_extrinsic.yaml')['camera_extrinsic']}"/>
+
+  <material name="blue">  <color rgba="0.20 0.40 0.80 1.0"/></material>
+  <material name="black"> <color rgba="0.10 0.10 0.10 1.0"/></material>
+  <material name="grey">  <color rgba="0.60 0.60 0.60 1.0"/></material>
+  <material name="white"> <color rgba="0.90 0.90 0.90 1.0"/></material>
+  <material name="silver"><color rgba="0.80 0.80 0.85 1.0"/></material>
+
+  <!-- ===== BASE FOOTPRINT ===== -->
+  <link name="base_footprint"/>
+  <joint name="base_footprint_joint" type="fixed">
+    <parent link="base_footprint"/>
+    <child  link="base_link"/>
+    <origin xyz="0 0 ${wheel_radius}"/>
+  </joint>
+
+  <!-- ===== BASE LINK ===== -->
+  <link name="base_link">
+    <visual>
+      <geometry><box size="${base_length} ${base_width} ${base_height}"/></geometry>
+      <origin xyz="0 0 ${base_height/2}"/>
+      <material name="blue"/>
+    </visual>
+    <collision>
+      <geometry><box size="${base_length} ${base_width} ${base_height}"/></geometry>
+      <origin xyz="0 0 ${base_height/2}"/>
+    </collision>
+    <inertial>
+      <mass value="8.0"/>
+      <origin xyz="0 0 ${base_height/2}"/>
+      <inertia
+        ixx="${8.0/12*(base_width*base_width  + base_height*base_height)}"
+        iyy="${8.0/12*(base_length*base_length + base_height*base_height)}"
+        izz="${8.0/12*(base_length*base_length + base_width*base_width)}"
+        ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+  </link>
+
+  <!-- ===== IMU =====
+       Belum ada IMU terpasang di base saat ini (base pindah ke Hiwonder EMM
+       via I2C, belum ada bridge IMU baru). Frame ini dibiarkan ada (bukan
+       dihapus) supaya siap dipakai begitu IMU dipasang & node publisher-nya
+       dibuat; TANPA frame ini di TF tree, EKF/fusion nanti akan gagal
+       "Could not transform measurement into base_footprint" dan data IMU
+       di-drop diam-diam. Offset xyz masih perkiraan (dekat pusat base_link);
+       untuk fusi angular velocity Z saja ini tidak signifikan karena
+       kecepatan sudut rigid body sama di semua titik. Sesuaikan origin
+       kalau posisi fisik modul IMU sudah dipastikan. -->
+  <joint name="imu_joint" type="fixed">
+    <parent link="base_link"/>
+    <child  link="imu_link"/>
+    <origin xyz="0 0 ${base_height/2}" rpy="0 0 0"/>
+  </joint>
+  <link name="imu_link"/>
+
+  <!-- ===== TRACK KIRI =====
+       Base pakai tracked wheel (skid-steer, 1 motor per sisi), BUKAN roda
+       bebas + caster. Divisualisasikan sebagai balok memanjang (bukan
+       silinder) supaya mendekati bentuk track asli; TIDAK benar-benar
+       berputar visual di RViz (tidak ada publisher joint_states utk sendi
+       ini), cuma representasi collision/visual statis. Nama joint
+       (left_wheel_joint/right_wheel_joint) dipertahankan krn dipakai
+       plugin Gazebo differential_drive_controller di bawah. -->
+  <joint name="left_wheel_joint" type="continuous">
+    <parent link="base_link"/>
+    <child  link="left_wheel_link"/>
+    <origin xyz="${drive_x} ${wheel_separation/2} 0" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <dynamics damping="0.1"/>
+  </joint>
+  <link name="left_wheel_link">
+    <visual><geometry><box size="${track_length} ${wheel_width} ${2*wheel_radius}"/></geometry><material name="black"/></visual>
+    <collision><geometry><box size="${track_length} ${wheel_width} ${2*wheel_radius}"/></geometry></collision>
+    <inertial>
+      <mass value="0.3"/>
+      <inertia
+        ixx="${0.3/12*(wheel_width*wheel_width + (2*wheel_radius)*(2*wheel_radius))}"
+        iyy="${0.3/12*(track_length*track_length + (2*wheel_radius)*(2*wheel_radius))}"
+        izz="${0.3/12*(track_length*track_length + wheel_width*wheel_width)}"
+        ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+  </link>
+
+  <!-- ===== TRACK KANAN ===== -->
+  <joint name="right_wheel_joint" type="continuous">
+    <parent link="base_link"/>
+    <child  link="right_wheel_link"/>
+    <origin xyz="${drive_x} ${-wheel_separation/2} 0" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <dynamics damping="0.1"/>
+  </joint>
+  <link name="right_wheel_link">
+    <visual><geometry><box size="${track_length} ${wheel_width} ${2*wheel_radius}"/></geometry><material name="black"/></visual>
+    <collision><geometry><box size="${track_length} ${wheel_width} ${2*wheel_radius}"/></geometry></collision>
+    <inertial>
+      <mass value="0.3"/>
+      <inertia
+        ixx="${0.3/12*(wheel_width*wheel_width + (2*wheel_radius)*(2*wheel_radius))}"
+        iyy="${0.3/12*(track_length*track_length + (2*wheel_radius)*(2*wheel_radius))}"
+        izz="${0.3/12*(track_length*track_length + wheel_width*wheel_width)}"
+        ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+  </link>
+
+  <!-- ===== LIDAR ===== -->
+  <joint name="laser_joint" type="fixed">
+    <parent link="base_link"/><child link="laser"/>
+    <origin xyz="${laser_x} 0 ${laser_z}"/>
+  </joint>
+  <link name="laser">
+    <visual><geometry><cylinder radius="0.04" length="0.04"/></geometry><material name="white"/></visual>
+    <collision><geometry><cylinder radius="0.04" length="0.04"/></geometry></collision>
+    <inertial>
+      <mass value="0.15"/>
+      <inertia ixx="0.0001" iyy="0.0001" izz="0.0001" ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+  </link>
+
+  <!-- ===== MAST ===== -->
+  <joint name="mast_joint" type="fixed">
+    <parent link="base_link"/><child link="mast_link"/>
+    <origin xyz="${mast_x} 0 ${mast_z}"/>
+  </joint>
+  <link name="mast_link">
+    <visual>
+      <geometry><box size="${mast_w} ${mast_w} ${mast_h}"/></geometry>
+      <origin xyz="0 0 ${mast_h/2}"/>
+      <material name="silver"/>
+    </visual>
+    <collision>
+      <geometry><box size="${mast_w} ${mast_w} ${mast_h}"/></geometry>
+      <origin xyz="0 0 ${mast_h/2}"/>
+    </collision>
+    <inertial>
+      <mass value="1.5"/>
+      <origin xyz="0 0 ${mast_h/2}"/>
+      <inertia
+        ixx="${1.5/12*(mast_w*mast_w + mast_h*mast_h)}"
+        iyy="${1.5/12*(mast_w*mast_w + mast_h*mast_h)}"
+        izz="${1.5/12*(mast_w*mast_w + mast_w*mast_w)}"
+        ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+  </link>
+
+  <!-- ===== KAMERA PAN-TILT (2 servo DS3218MG, PWM biasa via mikrokontroler
+       arm, BUKAN Dynamixel). Nilai tilt 50° (0.8727 rad) = framing yang
+       sudah terbukti pas untuk meja+objek di depan robot (sudut terlalu
+       kecil membuat kamera menembak tembok). Jadi initial_value di
+       ros2_control, bukan default fisik firmware. -->
+  <joint name="camera_pan_joint" type="revolute">
+    <parent link="mast_link"/>
+    <child  link="camera_pan_link"/>
+    <origin xyz="${cam['mount_x']} ${cam['mount_y']} ${cam['mount_z']}" rpy="${cam['roll']} 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-1.5708" upper="1.5708" effort="1.0" velocity="1.0"/>
+    <dynamics damping="0.1" friction="0.05"/>
+  </joint>
+  <link name="camera_pan_link">
+    <visual>
+      <geometry><box size="0.040 0.040 0.020"/></geometry>
+      <material name="black"/>
+    </visual>
+    <collision>
+      <geometry><box size="0.040 0.040 0.020"/></geometry>
+    </collision>
+    <inertial>
+      <mass value="0.06"/>
+      <inertia ixx="0.00002" iyy="0.00002" izz="0.00002" ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+  </link>
+
+  <joint name="camera_tilt_joint" type="revolute">
+    <parent link="camera_pan_link"/>
+    <child  link="camera_link"/>
+    <origin xyz="0 0 ${cam['tilt_link_z']}" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="0.0" upper="1.5708" effort="1.0" velocity="1.0"/>
+    <dynamics damping="0.1" friction="0.05"/>
+  </joint>
+  <link name="camera_link">
+    <visual>
+      <geometry><box size="0.090 0.025 0.025"/></geometry>
+      <material name="black"/>
+    </visual>
+    <collision>
+      <geometry><box size="0.090 0.025 0.025"/></geometry>
+    </collision>
+    <inertial>
+      <mass value="0.072"/>
+      <inertia ixx="0.0001" iyy="0.0001" izz="0.0001" ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+  </link>
+
+  <!-- Frame optik (konvensi ROS: Z maju, X kanan, Y bawah); dipakai sensor
+       RGBD (ZED SDK asli / simulasi) & node persepsi (fusion kamera+YOLO). -->
+  <joint name="camera_optical_joint" type="fixed">
+    <parent link="camera_link"/>
+    <child  link="camera_color_optical_frame"/>
+    <origin xyz="0 ${cam['left_eye_y']} 0" rpy="${-pi/2} 0 ${-pi/2}"/>
+  </joint>
+  <link name="camera_color_optical_frame"/>
+
+  <!-- Sensor RGBD simulasi (Gazebo saja; tidak aktif di robot asli / tes
+       fake-publisher ringan). Nama topik dibuat SAMA dengan ZED SDK asli
+       supaya node persepsi tidak perlu ubah parameter default saat
+       mode:=simulasi. -->
+  <gazebo reference="camera_link">
+    <sensor name="camera" type="depth">
+      <pose>0 0 0 0 0 0</pose>
+      <update_rate>15</update_rate>
+      <camera>
+        <horizontal_fov>1.20</horizontal_fov>
+        <image><width>640</width><height>480</height><format>R8G8B8</format></image>
+        <clip><near>0.1</near><far>5.0</far></clip>
+      </camera>
+      <plugin name="camera_controller" filename="libgazebo_ros_camera.so">
+        <ros>
+          <namespace>camera/zed</namespace>
+          <remapping>~/image_raw:=color/image_raw</remapping>
+          <remapping>~/camera_info:=color/camera_info</remapping>
+          <remapping>~/depth/image_raw:=depth/depth_registered</remapping>
+          <remapping>~/depth/camera_info:=depth/camera_info</remapping>
+          <remapping>~/points:=point_cloud/cloud_registered</remapping>
+        </ros>
+        <camera_name>zed</camera_name>
+        <frame_name>camera_color_optical_frame</frame_name>
+        <hack_baseline>0.0</hack_baseline>
+        <min_depth>0.1</min_depth>
+        <max_depth>5.0</max_depth>
+      </plugin>
+    </sensor>
+  </gazebo>
+
+  <!-- ros2_control camera pan-tilt: system terpisah dari arm_ros2_control
+       (arm_links.urdf.xacro), tapi tetap dimuat plugin gazebo_ros2_control
+       YANG SAMA (satu robot_description, banyak tag ros2_control digabung
+       otomatis oleh controller_manager). -->
+  <ros2_control name="camera_ros2_control" type="system">
+    <hardware>
+      <plugin>gazebo_ros2_control/GazeboSystem</plugin>
+    </hardware>
+    <joint name="camera_pan_joint">
+      <command_interface name="position"><param name="min">-1.5708</param><param name="max">1.5708</param></command_interface>
+      <state_interface name="position"><param name="initial_value">0.0</param></state_interface>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="camera_tilt_joint">
+      <command_interface name="position"><param name="min">0.0</param><param name="max">1.5708</param></command_interface>
+      <state_interface name="position"><param name="initial_value">0.8727</param></state_interface>
+      <state_interface name="velocity"/>
+    </joint>
+  </ros2_control>
+
+  <gazebo reference="camera_pan_link"><material>Gazebo/Black</material></gazebo>
+
+  <!-- ===== ARM (macro dari arm_links.urdf.xacro) ===== -->
+  <xacro:arm parent="mast_link" xyz="0 0 0" rpy="0 0 0"/>
+
+  <!-- ===== GAZEBO: DIFFERENTIAL DRIVE =====
+       Hanya dipakai kalau model ini di-load di Gazebo. Untuk tes ringan
+       (fake-publisher, lihat mrm1_mobile/mrm1_perception) atau robot asli,
+       plugin ini tidak aktif; odom tetap datang dari odom_bridge_node. -->
+  <gazebo>
+    <plugin name="differential_drive_controller" filename="libgazebo_ros_diff_drive.so">
+      <update_rate>50</update_rate>
+      <left_joint>left_wheel_joint</left_joint>
+      <right_joint>right_wheel_joint</right_joint>
+      <wheel_separation>${wheel_separation}</wheel_separation>
+      <wheel_diameter>${2 * wheel_radius}</wheel_diameter>
+      <max_wheel_torque>5.0</max_wheel_torque>
+      <max_wheel_acceleration>1.0</max_wheel_acceleration>
+      <command_topic>cmd_vel</command_topic>
+      <publish_odom>true</publish_odom>
+      <publish_odom_tf>true</publish_odom_tf>
+      <publish_wheel_tf>false</publish_wheel_tf>
+      <odometry_topic>odom</odometry_topic>
+      <odometry_frame>odom</odometry_frame>
+      <robot_base_frame>base_footprint</robot_base_frame>
+    </plugin>
+  </gazebo>
+
+  <!-- ===== GAZEBO: LIDAR ===== -->
+  <gazebo reference="laser">
+    <sensor type="ray" name="laser_sensor">
+      <pose>0 0 0 0 0 0</pose>
+      <visualize>false</visualize>
+      <update_rate>10</update_rate>
+      <ray>
+        <scan>
+          <horizontal>
+            <samples>540</samples><resolution>1</resolution>
+            <min_angle>${-pi * 0.75}</min_angle>
+            <max_angle>${pi  * 0.75}</max_angle>
+          </horizontal>
+        </scan>
+        <range><min>0.12</min><max>12.0</max><resolution>0.01</resolution></range>
+        <noise><type>gaussian</type><mean>0.0</mean><stddev>0.01</stddev></noise>
+      </ray>
+      <plugin name="gazebo_ros_laser" filename="libgazebo_ros_ray_sensor.so">
+        <ros><remapping>~/out:=scan</remapping></ros>
+        <output_type>sensor_msgs/LaserScan</output_type>
+        <frame_name>laser</frame_name>
+      </plugin>
+    </sensor>
+  </gazebo>
+
+  <!-- ===== GAZEBO MATERIAL ===== -->
+  <gazebo reference="base_link">        <material>Gazebo/Blue</material></gazebo>
+  <gazebo reference="left_wheel_link">  <material>Gazebo/Black</material></gazebo>
+  <gazebo reference="right_wheel_link"> <material>Gazebo/Black</material></gazebo>
+  <gazebo reference="laser">            <material>Gazebo/White</material></gazebo>
+  <gazebo reference="mast_link">        <material>Gazebo/Grey</material></gazebo>
+
+</robot>

@@ -1,0 +1,8 @@
+odom_bridge_node:
+  ros__parameters:
+    wheel_separation: 0.31         # jarak antar SUMBU track kiri-kanan (m), samakan mrm1_description/urdf/mrm1.urdf.xacro
+    odom_frame_id: odom
+    base_frame_id: base_footprint
+    wheel_velocities_topic: /wheel_velocities
+    odom_topic: /odom
+    publish_tf: true

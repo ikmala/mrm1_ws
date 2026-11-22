@@ -1,0 +1,17 @@
+# Ekstrinsik kamera ZED2i terhadap mast_link (= kerangka {0} proposal), Pers. (3.6).
+# SATU sumber: dibaca mrm1.urdf.xacro (xacro.load_yaml) dan remote_joint_state_merger.
+# Ditimpa oleh tools/calibrate_camera_floor.py (bidang lantai dari depth ZED) +
+# ukuran meteran untuk mount_x (kamera di sumbu tiang: baut 1/4" ZED2i di tengah bodi;
+# citra acuan = kamera kiri, 60 mm dari tengah). Satuan meter / radian / derajat servo.
+# Kalibrasi lantai 75 frame dari /home/ais/mrm1_ws/captures/gh_20261020
+camera_extrinsic:
+  calibrated: tilt_roll
+  mount_x: 0.0
+  mount_y: 0.0
+  mount_z: 0.69
+  tilt_link_z: 0.02
+  left_eye_y: 0.06
+  roll: 0.0259
+  tilt_servo_ref_deg: 55.0
+  tilt_ref_rad: 0.6411
+  tilt_scale: -0.6   # 2026-10-28: servo 55 -> 36,7 deg, servo 45 -> 42,7 deg (bidang lantai): angka servo turun = kamera makin menunduk

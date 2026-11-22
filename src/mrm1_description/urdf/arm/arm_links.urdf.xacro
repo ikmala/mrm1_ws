@@ -1,0 +1,395 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+<!--
+  Arm macro — 4-DOF Dynamixel XL430-W250-T
+  Compound visuals per link: motor (hitam) + bracket (tan) + carbon tube (gelap)
+
+  Panggil dengan:
+    <xacro:include filename="$(find mrm1_description)/urdf/arm/arm_links.urdf.xacro"/>
+    <xacro:arm parent="mast_link" xyz="0.04 0 0.95" rpy="0 0 0"/>
+
+  Joints yang dikontrol ros2_control:
+    pan_joint, shoulder_joint, elbow_joint, wrist_joint
+-->
+
+<xacro:macro name="arm" params="parent xyz rpy">
+
+  <!-- ===== LIFT LIMITS ===== -->
+  <!-- Bawah (home/limit-switch) = 18cm dari base; atas = 18 + ~23cm travel firmware
+       (LIFT_STEPS_MAX 41920 @ 1846 step/cm ~= 22.7cm) ~= 41cm. (Diukur 2026-10-04) -->
+  <!-- Dicek ulang 2026-10-21: bahu 27..50 cm dari tanah, atas base 9 cm dari tanah
+       -> 0.18..0.41 m di atas mast_link (sama dengan ukuran 2026-10-04). -->
+  <xacro:property name="DL_MIN" value="0.18"/>
+  <xacro:property name="DL_MAX" value="0.41"/>
+
+  <!-- ===== DIMENSI ===== -->
+  <!-- Dynamixel XL430-W250-T body (approx) -->
+  <xacro:property name="m_l"  value="0.048"/>   <!-- panjang motor (axis lengan) -->
+  <xacro:property name="m_w"  value="0.030"/>   <!-- lebar motor -->
+  <xacro:property name="m_h"  value="0.036"/>   <!-- tinggi motor -->
+  <!-- Bracket penghubung -->
+  <xacro:property name="b_l"  value="0.032"/>   <!-- panjang bracket -->
+  <xacro:property name="b_w"  value="0.056"/>   <!-- lebar bracket (lebih lebar dari motor) -->
+  <xacro:property name="b_h"  value="0.028"/>   <!-- tinggi bracket -->
+  <!-- Satu joint assembly = 1 motor + 1 bracket -->
+  <xacro:property name="ja"   value="${m_l + b_l}"/>
+  <!-- Carbon fiber tube -->
+  <xacro:property name="t_r"  value="0.013"/>   <!-- radius tube -->
+  <!-- Panjang total link (joint ke joint). Diukur ulang 2026-10-21 (lengan lurus ke
+       depan, jarak mendatar dari sumbu tiang lift): pan 5, shoulder 5, elbow 25,
+       wrist 50, ujung gripper 60 cm -> shoulder ke elbow 20, elbow ke wrist 25,
+       wrist ke ujung 10 cm. Sumbu pan 5 cm DI DEPAN sumbu tiang, shoulder tepat di
+       sumbu pan (dulu dianggap pan di sumbu tiang + shoulder 8 cm, ujung 15 cm). -->
+  <xacro:property name="pan_x" value="0.05"/>    <!-- sumbu tiang -> sumbu pan -->
+  <xacro:property name="sh_x"  value="0.0"/>     <!-- sumbu pan -> sumbu shoulder (mendatar) -->
+  <xacro:property name="ua_l" value="0.175"/>   <!-- dipotong 2,5 cm 2026-10-28 -->    <!-- upper arm: shoulder ke elbow -->
+  <xacro:property name="fa_l" value="0.25"/>    <!-- forearm: elbow ke wrist -->
+  <xacro:property name="ee_l" value="0.10"/>    <!-- wrist ke ujung gripper (end-effector) -->
+  <!-- Panjang tube = total - 1 motor - 2 bracket (bracket di kedua ujung) -->
+  <xacro:property name="ua_tube" value="${ua_l - m_l - 2*b_l}"/>
+  <xacro:property name="fa_tube" value="${fa_l - m_l - 2*b_l}"/>
+
+  <!-- ===== MATERIAL ===== -->
+  <material name="m_black"><color rgba="0.12 0.12 0.12 1.0"/></material>   <!-- motor -->
+  <material name="m_tan">  <color rgba="0.76 0.60 0.42 1.0"/></material>   <!-- bracket -->
+  <material name="m_carb"> <color rgba="0.08 0.08 0.10 1.0"/></material>   <!-- carbon fiber -->
+
+  <!-- ================================================================
+       LIFT JOINT  (prismatic, Z, 0.25–0.73 m)
+       ================================================================ -->
+  <joint name="lift_joint" type="prismatic">
+    <parent link="${parent}"/>
+    <child  link="lift_carriage_link"/>
+    <origin xyz="${xyz}" rpy="${rpy}"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="${DL_MIN}" upper="${DL_MAX}" effort="200.0" velocity="0.5"/>
+    <dynamics damping="0.5" friction="0.0"/>
+  </joint>
+
+  <link name="lift_carriage_link">
+    <inertial>
+      <mass value="0.05"/>
+      <inertia ixx="0.0001" iyy="0.0001" izz="0.0001" ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+  </link>
+
+  <!-- ================================================================
+       ARM BASE (mounting block — fixed ke lift carriage)
+       ================================================================ -->
+  <joint name="arm_base_joint" type="fixed">
+    <parent link="lift_carriage_link"/>
+    <child  link="arm_base_link"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <link name="arm_base_link">
+    <!-- Mounting plate (bracket ke lift carriage), di BELAKANG pan (x<=0) supaya
+         pan servo tepat di sumbu mast (mast ke shoulder = ja = 8cm, diukur 2026-10-04). -->
+    <visual name="mount_body">
+      <geometry><box size="0.05 0.055 0.055"/></geometry>
+      <origin xyz="-0.025 0 0"/>
+      <material name="m_black"/>
+    </visual>
+    <collision>
+      <geometry><box size="0.05 0.056 0.055"/></geometry>
+      <origin xyz="-0.025 0 0"/>
+    </collision>
+    <inertial>
+      <mass value="0.20"/>
+      <inertia ixx="0.001" iyy="0.001" izz="0.001" ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+  </link>
+
+  <!-- ================================================================
+       PAN JOINT  (yaw Z, ±1.745 rad = ±100°)
+       ================================================================ -->
+  <joint name="pan_joint" type="revolute">
+    <parent link="arm_base_link"/>
+    <child  link="pan_link"/>
+    <origin xyz="${pan_x} 0 0"/>   <!-- sumbu pan 5 cm di depan sumbu tiang (2026-10-21) -->
+
+    <axis xyz="0 0 1"/>
+    <limit lower="-0.49" upper="0.53" effort="3.0" velocity="1.0"/>
+    <dynamics damping="0.1" friction="0.05"/>
+  </joint>
+
+  <link name="pan_link">
+    <!-- Pan motor body -->
+    <visual name="motor">
+      <geometry><box size="${m_l} ${m_w} ${m_h}"/></geometry>
+      <origin xyz="${m_l/2} 0 0"/>
+      <material name="m_black"/>
+    </visual>
+    <!-- Bracket ke shoulder -->
+    <visual name="bracket">
+      <geometry><box size="${b_l} ${b_w} ${b_h}"/></geometry>
+      <origin xyz="${m_l + b_l/2} 0 0"/>
+      <material name="m_tan"/>
+    </visual>
+    <collision>
+      <geometry><box size="${ja} ${b_w} ${m_h}"/></geometry>
+      <origin xyz="${ja/2} 0 0"/>
+    </collision>
+    <inertial>
+      <mass value="0.12"/>
+      <origin xyz="${ja/2} 0 0"/>
+      <inertia ixx="0.0002" iyy="0.0002" izz="0.0002" ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+  </link>
+
+  <!-- ================================================================
+       SHOULDER JOINT  (pitch Y, -1.833 / +0.175 rad)
+       rpy="-pi/2 sekitar Y" → joint=0 arm mengarah ke atas (sesuai fisik servo center)
+       ================================================================ -->
+  <joint name="shoulder_joint" type="revolute">
+    <parent link="pan_link"/>
+    <child  link="upper_arm_link"/>
+    <origin xyz="${sh_x} 0 0" rpy="0 ${-pi/2} 0"/>
+    <axis xyz="0 -1 0"/>
+    <limit lower="-1.79" upper="0.35" effort="5.0" velocity="1.0"/>
+    <dynamics damping="0.1" friction="0.05"/>
+  </joint>
+
+  <link name="upper_arm_link">
+    <!-- Shoulder motor -->
+    <visual name="shoulder_motor">
+      <geometry><box size="${m_l} ${m_w} ${m_h}"/></geometry>
+      <origin xyz="${m_l/2} 0 0"/>
+      <material name="m_black"/>
+    </visual>
+    <!-- Bracket motor-ke-tube (sisi proximal) -->
+    <visual name="proximal_bracket">
+      <geometry><box size="${b_l} ${b_w} ${b_h}"/></geometry>
+      <origin xyz="${m_l + b_l/2} 0 0"/>
+      <material name="m_tan"/>
+    </visual>
+    <!-- Carbon fiber tube (bagian terpanjang) -->
+    <visual name="carbon_tube">
+      <geometry><cylinder radius="${t_r}" length="${ua_tube}"/></geometry>
+      <origin xyz="${ja + ua_tube/2} 0 0" rpy="0 ${pi/2} 0"/>
+      <material name="m_carb"/>
+    </visual>
+    <!-- Bracket tube-ke-elbow (sisi distal) -->
+    <visual name="distal_bracket">
+      <geometry><box size="${b_l} ${b_w} ${b_h}"/></geometry>
+      <origin xyz="${ua_l - b_l/2} 0 0"/>
+      <material name="m_tan"/>
+    </visual>
+    <collision>
+      <geometry><cylinder radius="${t_r}" length="${ua_l}"/></geometry>
+      <origin xyz="${ua_l/2} 0 0" rpy="0 ${pi/2} 0"/>
+    </collision>
+    <inertial>
+      <mass value="0.40"/>
+      <origin xyz="${ua_l/2} 0 0"/>
+      <inertia
+        ixx="${0.40/2 * t_r*t_r}"
+        iyy="${0.40/12*(3*t_r*t_r + ua_l*ua_l)}"
+        izz="${0.40/12*(3*t_r*t_r + ua_l*ua_l)}"
+        ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+  </link>
+
+  <!-- ================================================================
+       ELBOW JOINT  (pitch Y, -0.175 / +2.967 rad)
+       rpy="pi sekitar Y" → joint=0 forearm DOWN (U-shape)
+       axis="-Y" + JOINT_SIGN=-1 di firmware → positif=bawah(fold), negatif=atas(unfold)
+       ================================================================ -->
+  <joint name="elbow_joint" type="revolute">
+    <parent link="upper_arm_link"/>
+    <child  link="forearm_link"/>
+    <origin xyz="${ua_l} 0 0" rpy="0 ${pi} 0"/>
+    <axis xyz="0 -1 0"/>
+    <limit lower="-0.08" upper="3.30" effort="5.0" velocity="1.0"/>
+    <dynamics damping="0.1" friction="0.05"/>
+  </joint>
+
+  <link name="forearm_link">
+    <!-- Elbow motor -->
+    <visual name="elbow_motor">
+      <geometry><box size="${m_l} ${m_w} ${m_h}"/></geometry>
+      <origin xyz="${m_l/2} 0 0"/>
+      <material name="m_black"/>
+    </visual>
+    <!-- Bracket motor-ke-tube (proximal) -->
+    <visual name="proximal_bracket">
+      <geometry><box size="${b_l} ${b_w} ${b_h}"/></geometry>
+      <origin xyz="${m_l + b_l/2} 0 0"/>
+      <material name="m_tan"/>
+    </visual>
+    <!-- Carbon fiber tube -->
+    <visual name="carbon_tube">
+      <geometry><cylinder radius="${t_r}" length="${fa_tube}"/></geometry>
+      <origin xyz="${ja + fa_tube/2} 0 0" rpy="0 ${pi/2} 0"/>
+      <material name="m_carb"/>
+    </visual>
+    <!-- Bracket tube-ke-wrist (distal) -->
+    <visual name="distal_bracket">
+      <geometry><box size="${b_l} ${b_w} ${b_h}"/></geometry>
+      <origin xyz="${fa_l - b_l/2} 0 0"/>
+      <material name="m_tan"/>
+    </visual>
+    <collision>
+      <geometry><cylinder radius="${t_r}" length="${fa_l}"/></geometry>
+      <origin xyz="${fa_l/2} 0 0" rpy="0 ${pi/2} 0"/>
+    </collision>
+    <inertial>
+      <mass value="0.35"/>
+      <origin xyz="${fa_l/2} 0 0"/>
+      <inertia
+        ixx="${0.35/2 * t_r*t_r}"
+        iyy="${0.35/12*(3*t_r*t_r + fa_l*fa_l)}"
+        izz="${0.35/12*(3*t_r*t_r + fa_l*fa_l)}"
+        ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+  </link>
+
+  <!-- ================================================================
+       WRIST JOINT  (pitch Y, -1.833 / +1.920 rad)
+       ================================================================ -->
+  <joint name="wrist_joint" type="revolute">
+    <parent link="forearm_link"/>
+    <child  link="wrist_link"/>
+    <origin xyz="${fa_l} 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.87" upper="1.87" effort="2.0" velocity="1.5"/>
+    <dynamics damping="0.05" friction="0.02"/>
+  </joint>
+
+  <link name="wrist_link">
+    <!-- Wrist motor -->
+    <visual name="wrist_motor">
+      <geometry><box size="${m_l} ${m_w} ${m_h}"/></geometry>
+      <origin xyz="${m_l/2} 0 0"/>
+      <material name="m_black"/>
+    </visual>
+    <!-- Bracket ke gripper -->
+    <visual name="ee_bracket">
+      <geometry><box size="${b_l} ${b_w} ${b_h}"/></geometry>
+      <origin xyz="${m_l + b_l/2} 0 0"/>
+      <material name="m_tan"/>
+    </visual>
+    <collision>
+      <geometry><box size="${m_l + b_l} ${b_w} ${m_h}"/></geometry>
+      <origin xyz="${(m_l + b_l)/2} 0 0"/>
+    </collision>
+    <inertial>
+      <mass value="0.10"/>
+      <origin xyz="${(m_l + b_l)/2} 0 0"/>
+      <inertia ixx="0.00005" iyy="0.00005" izz="0.00005" ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+  </link>
+
+  <!-- ================================================================
+       GRIPPER JOINT  (revolute, 0 / +1.396 rad = 0°–80°)
+       ================================================================ -->
+  <joint name="gripper_joint" type="revolute">
+    <parent link="wrist_link"/>
+    <child  link="gripper_link"/>
+    <origin xyz="${m_l + b_l} 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="0.0" upper="1.396" effort="2.0" velocity="1.5"/>
+    <dynamics damping="0.05" friction="0.02"/>
+  </joint>
+
+  <link name="gripper_link">
+    <visual name="gripper_motor">
+      <geometry><box size="${m_l} ${m_w} ${m_h}"/></geometry>
+      <origin xyz="${m_l/2} 0 0"/>
+      <material name="m_black"/>
+    </visual>
+    <!-- Jari gripper: panjang 7cm dari sumbu servo gripper -> ujung di 0.07; total
+         ujung kerja {E} = ee_l = 0.10 m dari sumbu wrist (diukur ulang 2026-10-21). -->
+    <visual name="finger_left">
+      <geometry><box size="0.070 0.008 0.030"/></geometry>
+      <origin xyz="0.035 0.022 0"/>
+      <material name="m_tan"/>
+    </visual>
+    <visual name="finger_right">
+      <geometry><box size="0.070 0.008 0.030"/></geometry>
+      <origin xyz="0.035 -0.022 0"/>
+      <material name="m_tan"/>
+    </visual>
+    <collision>
+      <geometry><box size="0.070 ${b_w} ${m_h}"/></geometry>
+      <origin xyz="0.035 0 0"/>
+    </collision>
+    <inertial>
+      <mass value="0.08"/>
+      <origin xyz="${m_l/2} 0 0"/>
+      <inertia ixx="0.00003" iyy="0.00003" izz="0.00003" ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+  </link>
+
+  <!-- Ujung kerja {E} (proposal Subbab 3.3.1): ujung jari gripper, 7cm dari sumbu
+       servo gripper -> wrist ke sini = ee_l (d4). Dipakai verifikasi FK lewat TF. -->
+  <joint name="gripper_tip_joint" type="fixed">
+    <parent link="gripper_link"/>
+    <child  link="gripper_tip_link"/>
+    <origin xyz="${ee_l - (m_l + b_l)} 0 0"/>
+  </joint>
+  <link name="gripper_tip_link"/>
+
+  <!-- ================================================================
+       ROS2 CONTROL
+       ================================================================ -->
+  <ros2_control name="arm_ros2_control" type="system">
+    <hardware>
+      <plugin>gazebo_ros2_control/GazeboSystem</plugin>
+    </hardware>
+    <joint name="lift_joint">
+      <command_interface name="position"><param name="min">${DL_MIN}</param><param name="max">${DL_MAX}</param></command_interface>
+      <state_interface name="position"><param name="initial_value">${DL_MIN}</param></state_interface>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="pan_joint">
+      <command_interface name="position"><param name="min">-0.49</param><param name="max">0.53</param></command_interface>
+      <state_interface name="position"><param name="initial_value">0.0</param></state_interface>
+      <state_interface name="velocity"/><state_interface name="effort"/>
+    </joint>
+    <joint name="shoulder_joint">
+      <command_interface name="position"><param name="min">-1.79</param><param name="max">0.35</param></command_interface>
+      <state_interface name="position"><param name="initial_value">0.0</param></state_interface>
+      <state_interface name="velocity"/><state_interface name="effort"/>
+    </joint>
+    <joint name="elbow_joint">
+      <command_interface name="position"><param name="min">-0.08</param><param name="max">3.30</param></command_interface>
+      <state_interface name="position"><param name="initial_value">0.0</param></state_interface>
+      <state_interface name="velocity"/><state_interface name="effort"/>
+    </joint>
+    <joint name="wrist_joint">
+      <command_interface name="position"><param name="min">-1.87</param><param name="max">1.87</param></command_interface>
+      <state_interface name="position"><param name="initial_value">0.0</param></state_interface>
+      <state_interface name="velocity"/><state_interface name="effort"/>
+    </joint>
+    <joint name="gripper_joint">
+      <command_interface name="position"><param name="min">0.0</param><param name="max">1.396</param></command_interface>
+      <state_interface name="position"><param name="initial_value">0.0</param></state_interface>
+      <state_interface name="velocity"/><state_interface name="effort"/>
+    </joint>
+  </ros2_control>
+
+  <!-- ================================================================
+       GAZEBO PLUGINS + MATERIALS
+       TODO: arm_controllers.yaml belum dipindahkan ke mrm1_arm/config/;
+       isi dulu mrm1_arm package sebelum coba jalankan Gazebo sim penuh.
+       ================================================================ -->
+  <gazebo>
+    <plugin name="gazebo_ros2_control" filename="libgazebo_ros2_control.so">
+      <parameters>$(find mrm1_arm)/config/arm_controllers.yaml</parameters>
+      <robot_param>robot_description</robot_param>
+      <robot_param_node>robot_state_publisher</robot_param_node>
+    </plugin>
+  </gazebo>
+
+  <!-- Gazebo materials: motor/tube links = DarkGrey, bracket hint via color -->
+  <gazebo reference="arm_base_link">  <material>Gazebo/Black</material></gazebo>
+  <gazebo reference="pan_link">       <material>Gazebo/DarkGrey</material></gazebo>
+  <gazebo reference="upper_arm_link"> <material>Gazebo/DarkGrey</material></gazebo>
+  <gazebo reference="forearm_link">   <material>Gazebo/DarkGrey</material></gazebo>
+  <gazebo reference="wrist_link">     <material>Gazebo/DarkGrey</material></gazebo>
+  <gazebo reference="gripper_link">  <material>Gazebo/DarkGrey</material></gazebo>
+
+</xacro:macro>
+
+</robot>

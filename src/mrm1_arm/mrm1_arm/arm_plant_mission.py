@@ -1,0 +1,638 @@
+#!/usr/bin/env python3
+"""
+Misi tancap sensor otomatis per tanaman -- LAPTOP.
+
+Peta 2D = acuan global. Registry tanaman (peta_*_plants.json: pusat polybag x,y di
+frame map + view_yaw) memberi alamat tiap tanaman. Untuk tiap ID:
+  1. Nav2 -> titik depan polybag: kamera `view_distance` m dari pusat polybag,
+     menghadap view_yaw (framing kamera selalu sama -> tidak perlu dipaskan manual).
+  2. Tilt kamera ke `tilt_deg` (sudut terkalibrasi), tunggu servo diam.
+  3. /arm/scan_soil  (soil_target: titik tanah presisi dari kamera saat itu).
+  4. /arm/insert_soil (reposisi maju otomatis oleh arm_ik_node, tancap, keluar, home).
+  5. Mundur `backoff_m` supaya Nav2 tidak berputar mepet polybag.
+Hasil per tanaman -> CSV.
+
+Prasyarat (dashboard): Nav2 aktif dengan peta yang sama, kontrol arm & teleop basis
+aktif, kamera + RGB-D receiver + servo kamera aktif; terminal lain menjalankan
+arm_ik_real.launch.py dan soil_target.
+
+  ros2 run mrm1_arm arm_plant_mission --ros-args -p plants:="['GHB-R1-01','GHB-R1-02']"
+  ros2 run mrm1_arm arm_plant_mission --ros-args -p plants:="['GHB-R1-01']" -p dry_run:=true
+"""
+import csv
+import json
+import math
+import os
+import subprocess
+
+# Default = domain laptop lama (7 + Cyclone loopback). Tetap dikunci SEBELUM rclpy
+# dimuat supaya node tidak "tuli" bila terminal lupa export; tetapi nilainya kini
+# bisa diganti lewat MRM1_ROS_DOMAIN_ID/MRM1_RMW_IMPLEMENTATION/MRM1_CYCLONEDDS_URI
+# (mis. unit systemd Jetson) tanpa mengubah perilaku laptop yang sudah teruji.
+os.environ['ROS_DOMAIN_ID'] = os.environ.get('MRM1_ROS_DOMAIN_ID', '7')
+os.environ['RMW_IMPLEMENTATION'] = os.environ.get('MRM1_RMW_IMPLEMENTATION', 'rmw_cyclonedds_cpp')
+os.environ['CYCLONEDDS_URI'] = os.environ.get(
+    'MRM1_CYCLONEDDS_URI', 'file:///home/ais/mrm1_ws/config/cyclonedds_laptop.xml')
+
+import threading
+import time
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+import rclpy
+from rclpy.duration import Duration
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.node import Node
+from rclpy.time import Time
+from std_srvs.srv import Trigger
+from rosidl_runtime_py.convert import message_to_ordereddict
+from rcl_interfaces.srv import SetParameters
+from rcl_interfaces.msg import Parameter, ParameterValue, ParameterType
+from tf2_ros import Buffer, TransformException, TransformListener
+
+WS = Path.home() / 'mrm1_ws'
+MAST_X = 0.02            # sumbu tiang (kamera) di depan pusat base_footprint (URDF mast_x)
+# Checkpoint laptop lama tetap jadi default; MRM1_MODEL_PATH memberi jalur Jetson
+# tanpa mengubah perilaku yang sudah teruji. Parameter ROS 'model' bisa menimpa
+# keduanya per-peluncuran (lihat declare_parameter di __init__).
+DEFAULT_MODEL = Path(os.environ.get(
+    'MRM1_MODEL_PATH', str(Path.home() / 'grasp_ws' / 'runs' / 'melon_4cls' / 'seg_yolov8m2' / 'weights' / 'best.pt')))
+
+
+def _post(url, body, timeout=3.0):
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode())
+    except Exception as exc:  # HTTP 403 dll. -> laporkan sebagai gagal
+        return {'success': False, 'message': str(exc)}
+
+
+class ArmPlantMission(Node):
+    def __init__(self):
+        super().__init__('arm_plant_mission')
+        p = self.declare_parameter
+        p('registry', str(WS / 'maps' / 'peta_Greenhouse_plants.json'))
+        p('model', str(DEFAULT_MODEL))
+        p('plants', [''])
+        p('semantic_map_path', '')
+        p('integrated', False)
+        p('session_dir', '')
+        p('gateway', 'http://127.0.0.1:9091')
+        # Laptop role may still direct servo calls to the remote Jetson; a
+        # Jetson-native worker uses the co-located gateway by default.
+        p('edge', os.environ.get('MRM1_EDGE_GATEWAY_URL', 'http://127.0.0.1:9091'))
+        p('view_distance', 0.70)          # sumbu kamera -> pusat polybag; semua ID misi sensor
+        p('tilt_deg', 45)
+        p('servo_settle_s', 3.0)
+        p('goal_tol_xy', 0.17)            # Nav2 xy_goal_tolerance 0.15 (nav2_params, tidak diubah)
+        p('goal_tol_yaw_deg', 16.0)       # Nav2 yaw_goal_tolerance 0.25 rad
+        p('nav_timeout_s', 180.0)
+        p('backoff_m', 0.25)
+        p('backoff_speed', 0.10)
+        p('status_path', '')
+        p('dry_run', False)               # true: hanya navigasi + scan, TANPA tancap
+        p('plan', '')                     # JSON [{plant, station: depan|seberang}, ...] (teks); kosong = semua depan sesuai 'plants'
+        p('plan_file', '')                # atau berkas JSON berisi daftar yang sama (dipakai dashboard)
+        p('route_only', False)            # true: uji rute saja (jalan antar polybag, tanpa scan/tancap)
+        p('return_home', True)            # setelah semua tanaman: kembali ke pose awal misi (frame map)
+        p('semantic_partial_ok', True)    # true: tanaman yang tak terdeteksi di semantic map tidak menggagalkan misi
+        p('sensor_required', False)       # false: sensor opsional (penancapan tanpa data tetap dianggap berhasil)
+        p('decision_path', '')            # bila diisi: gagal -> tunggu keputusan operator (retry/skip/abort) lewat berkas ini
+        p('csv_path', str(WS / 'hasil' / f'misi_tancap_{datetime.now():%Y%m%d_%H%M}.csv'))
+        self.tf_buffer = Buffer()
+        self.trail_stop = threading.Event()
+        self.current_pid = ''
+        self.tf_listener = TransformListener(self.tf_buffer, self)
+        self.soil_params = self.create_client(SetParameters, '/soil_target/set_parameters')
+        self.scan = self.create_client(Trigger, '/arm/scan_soil')
+        self.insert = self.create_client(Trigger, '/arm/insert_soil')
+        registry = json.loads(Path(self.get_parameter('registry').value).expanduser().read_text())
+        self.registry = {pl['id']: pl for pl in registry['plants']}
+        self.frame = registry.get('frame_id', 'map')
+
+    # ------------------------------------------------------------ util
+    def status(self, phase, plant_id='', message='', **extra):
+        path = self.get_parameter('status_path').value
+        if path:
+            file = Path(path).expanduser()
+            file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = file.with_suffix('.tmp')
+            tmp.write_text(json.dumps(dict(phase=phase, plant_id=plant_id,
+                                          message=message, time=time.time(), **extra)))
+            tmp.replace(file)
+        session = self.get_parameter('session_dir').value
+        if session:
+            manifest = Path(session)/'mission_info.json'
+            if manifest.is_file():
+                info = json.loads(manifest.read_text())
+                info.update(phase=phase, current_plant=plant_id, message=message,
+                            updated_at=datetime.now().astimezone().isoformat())
+                tmp = manifest.with_suffix('.tmp')
+                tmp.write_text(json.dumps(info, indent=2))
+                tmp.replace(manifest)
+
+    # ------------------------------------------------------------ jejak robot
+    def _trail_loop(self):
+        """Catat jejak pose robot (frame map) selama misi -> <run_dir>/path.json untuk ditampilkan di peta."""
+        status_path = self.get_parameter('status_path').value
+        if not status_path:
+            return
+        file = Path(status_path).expanduser().with_name('path.json')
+        points, last, flushed = [], None, 0.0
+        while not self.trail_stop.is_set():
+            pose = self.pose()
+            if pose and (last is None or math.hypot(pose[0] - last[0], pose[1] - last[1]) > 0.03
+                         or abs(math.atan2(math.sin(pose[2] - last[2]), math.cos(pose[2] - last[2]))) > 0.1):
+                points.append([round(time.time(), 2), round(pose[0], 3), round(pose[1], 3), round(pose[2], 3),
+                               self.current_pid])
+                last = pose
+            if time.time() - flushed > 3.0 and points:
+                self._write_trail(file, points)
+                flushed = time.time()
+            self.trail_stop.wait(0.4)
+        if points:
+            self._write_trail(file, points)
+
+    @staticmethod
+    def _write_trail(file, points):
+        try:
+            tmp = file.with_suffix('.tmp')
+            tmp.write_text(json.dumps(dict(fields=['t', 'x', 'y', 'yaw', 'plant'], points=points)))
+            tmp.replace(file)
+        except OSError:
+            pass
+
+    def log(self, text, error=False):
+        if error:
+            self.get_logger().error(text)
+        else:
+            self.get_logger().info(text)
+
+    def pose(self):
+        try:
+            t = self.tf_buffer.lookup_transform(self.frame, 'base_footprint', Time(),
+                                                timeout=Duration(seconds=0.5)).transform
+        except TransformException:
+            return None
+        q = t.rotation
+        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        return t.translation.x, t.translation.y, yaw
+
+    def call(self, client, timeout):
+        if not client.wait_for_service(timeout_sec=5.0):
+            return False, f'service {client.srv_name} tidak tersedia (node belum jalan?)'
+        future = client.call_async(Trigger.Request())
+        deadline = time.time() + timeout
+        while not future.done() and time.time() < deadline:
+            time.sleep(0.1)
+        if not future.done():
+            return False, f'{client.srv_name} timeout'
+        res = future.result()
+        return res.success, res.message
+
+    # ------------------------------------------------------------ langkah
+    def approach_goal(self, plant, station='depan'):
+        if station == 'seberang':
+            opposite = plant.get('opposite') or {}
+            if not opposite.get('ok'):
+                raise ValueError(f"{plant['id']}: stasiun seberang tidak tersedia/layak di registry.")
+            return float(opposite['x']), float(opposite['y']), float(opposite['yaw'])
+        yaw = plant['view_yaw']
+        d = self.get_parameter('view_distance').value + MAST_X      # pusat base -> pusat polybag
+        return plant['x'] - d * math.cos(yaw), plant['y'] - d * math.sin(yaw), yaw
+
+    def navigate(self, goal, via=False):
+        """via=True: titik jalur antara (toleransi xy lebih longgar, arah akhir diabaikan)."""
+        gx, gy, gyaw = goal
+        res = _post(self.get_parameter('gateway').value + '/api/nav2/goal', {'x': gx, 'y': gy, 'yaw': gyaw},
+                    timeout=40.0)
+        if not res.get('success'):
+            return False, f'Nav2 menolak goal: {res.get("message")}'
+        generation = res.get('generation')
+        self.navigation_generation = generation
+        integrated = bool(self.get_parameter('integrated').value)
+        if integrated and generation is None:
+            return False, 'Gateway belum mendukung konfirmasi hasil Nav2; restart gateway.'
+        tol_xy = max(0.30, self.get_parameter('goal_tol_xy').value) if via else self.get_parameter('goal_tol_xy').value
+        tol_yaw = math.pi if via else math.radians(self.get_parameter('goal_tol_yaw_deg').value)
+        deadline = time.time() + self.get_parameter('nav_timeout_s').value
+        settled_since = None
+        inconsistent_since = None
+        while time.time() < deadline:
+            if via:
+                # Titik jalur: cukup mendekat (<= tol_xy). Jangan menunggu Nav2 'succeeded' -- Nav2 masih
+                # mencoba memutar ke arah akhir dan bisa macet di titik ini.
+                near = self.pose()
+                if near and math.hypot(near[0] - gx, near[1] - gy) <= tol_xy:
+                    if generation is not None:
+                        _post(self.get_parameter('gateway').value + '/api/nav2/cancel-goal', {'generation': generation})
+                    time.sleep(0.5)
+                    return True, f'titik jalur tercapai (selisih {math.hypot(near[0] - gx, near[1] - gy) * 100:.0f} cm)'
+            nav_done = not integrated
+            if integrated:
+                with urllib.request.urlopen(self.get_parameter('gateway').value + '/api/nav2/goal-status', timeout=3) as response:
+                    nav = json.load(response)
+                if nav.get('generation') != generation or nav.get('phase') in ('failed', 'cancelled'):
+                    return False, 'Navigasi gagal/digantikan sebelum scan.'
+                nav_done = nav.get('phase') == 'succeeded'
+            pose = self.pose()
+            if pose and nav_done:
+                dxy = math.hypot(pose[0] - gx, pose[1] - gy)
+                dyaw = abs(math.atan2(math.sin(pose[2] - gyaw), math.cos(pose[2] - gyaw)))
+                if integrated and (dxy > tol_xy or dyaw > tol_yaw):
+                    inconsistent_since = inconsistent_since or time.time()
+                    if time.time() - inconsistent_since > 2.0:
+                        return False, (f'Nav2 mengaku selesai tetapi pose belum sesuai '
+                                       f'(selisih {dxy * 100:.0f} cm, {math.degrees(dyaw):.0f} deg). '
+                                       'Periksa lokalisasi dan TF map-odom; scan dibatalkan.')
+                else:
+                    inconsistent_since = None
+                if dxy <= tol_xy and dyaw <= tol_yaw:
+                    settled_since = settled_since or time.time()
+                    if time.time() - settled_since > 2.0:
+                        return True, f'tiba (selisih {dxy * 100:.0f} cm, {math.degrees(dyaw):.0f} deg)'
+                else:
+                    settled_since = None
+            time.sleep(0.3)
+        if generation is not None:
+            _post(self.get_parameter('gateway').value + '/api/nav2/cancel-goal', {'generation': generation})
+        return False, 'Nav2 tidak tiba sebelum timeout'
+
+    def set_soil_context(self, plant_id):
+        if not self.soil_params.wait_for_service(timeout_sec=3):
+            return False, 'Parameter target tanah belum tersedia.'
+        context = [('plant_id', plant_id),
+                   ('semantic_map_path', self.get_parameter('semantic_map_path').value),
+                   ('scan_frame_path', str(getattr(self, 'scan_frame', ''))),
+                   ('session_dir', self.get_parameter('session_dir').value),
+                   ('target_registry', self.get_parameter('registry').value),
+                   ('sensor_required', 'true' if self.get_parameter('sensor_required').value else 'false')]
+        params = [Parameter(name=key, value=ParameterValue(type=ParameterType.PARAMETER_STRING, string_value=value))
+                  for key, value in context]
+        f = self.soil_params.call_async(SetParameters.Request(parameters=params))
+        end = time.monotonic()+4
+        while not f.done() and time.monotonic()<end:time.sleep(.05)
+        if not f.done():return False, 'Pengaturan target semantic timeout.'
+        results=f.result().results
+        ok=len(results)==len(context) and all(r.successful for r in results)
+        return ok, 'Target semantic disetel.' if ok else 'Parameter target ditolak.'
+
+    def set_tilt(self, angle=None):
+        angle = int(self.get_parameter('tilt_deg').value if angle is None else angle)
+        edge = self.get_parameter('edge').value
+        res = _post(edge + '/api/servo/ds3218', {'angle': angle})
+        if not res.get('success') and '403' in str(res.get('message', '')):
+            # Kanal servo kamera di edge belum ARMED (mis. Jetson/gateway edge baru dinyalakan). Servo hanya memiringkan kamera;
+            # misi yang dimulai operator mengaktifkannya sendiri lalu mengulang sekali.
+            armed = _post(edge + '/api/edge/arm/servo', {'token': ''})
+            self.log(f'Kanal servo edge belum ARMED; diaktifkan otomatis: {armed.get("message", armed)}', error=not armed.get('success', False))
+            res = _post(edge + '/api/servo/ds3218', {'angle': angle})
+        time.sleep(float(self.get_parameter('servo_settle_s').value))
+        return bool(res.get('success', False)), f'tilt {angle} deg: {res.get("message", "")}'
+
+    def capture_plant(self, plant_id, station='depan'):
+        """Same RGB-D files and three camera views as plant_scan, at Nav2's pose.
+
+        Keep stamped TF with each image before its history expires during inference.
+        The lowest view is reused for soil targeting; no second snapshot is taken.
+        """
+        root = Path(self.get_parameter('session_dir').value)
+        # Stasiun seberang disimpan di folder terpisah supaya percobaan ulang/lewati tidak menyentuh frame stasiun depan.
+        plant_dir = root / (plant_id if station == 'depan' else f'{plant_id}__{station}')
+        plant_dir.mkdir(parents=True, exist_ok=True)
+        sweep = f'{root.name}_{plant_id}' + ('' if station == 'depan' else f'_{station}')
+        self.scan_frame = None
+        for index, angle in enumerate((45, 85, 115)):
+            self.status('plant_scan', plant_id, f'Scan tanaman: sudut {angle} derajat')
+            ok, message = self.set_tilt(angle)
+            if not ok:
+                return False, message
+            before = set(plant_dir.iterdir())
+            proc = subprocess.run(['ros2', 'run', 'mrm1_semantic_mapping', 'rgbd_snapshot',
+                                   '--ros-args', '-p', 'count:=1', '-p', 'output_dir:='+str(plant_dir)],
+                                  timeout=60, check=False)
+            frames = sorted(p for p in set(plant_dir.iterdir())-before if p.is_dir())
+            if proc.returncode or len(frames) != 1:
+                return False, 'Scan RGB-D gagal/tidak menghasilkan satu frame.'
+            frame = frames[0]
+            info = json.loads((frame/'camera_info.json').read_text())
+            stamp = Time(seconds=info['stamp']['sec'], nanoseconds=info['stamp']['nanosec'])
+            transforms = dict(image_stamp=info['stamp'])
+            for key, dest in [('camera_to_odom', 'odom'), ('camera_to_map', self.frame), ('map_to_camera', 'camera_color_optical_frame')]:
+                source = self.frame if key == 'map_to_camera' else 'camera_color_optical_frame'
+                tf = self.tf_buffer.lookup_transform(dest, source, stamp,
+                                                    timeout=Duration(seconds=2.0))
+                transforms[key] = message_to_ordereddict(tf)
+            (frame/'robot_transforms.json').write_text(json.dumps(transforms, indent=2))
+            (frame/'scan.json').write_text(json.dumps(dict(
+                mission=root.name, plant_id=plant_id, frame_index=index, aim=None,
+                sweep_id=sweep, tilt_deg=angle, aim_tilt_deg=45,
+                view=('bawah', 'tengah', 'atas')[index], reference=index == 0,
+                session_id=root.name, station=station, captured_at=datetime.now().astimezone().isoformat()), indent=2))
+            if index == 0:
+                self.scan_frame = frame
+        return self.set_tilt(45)
+
+    def generate_session_map(self, ids):
+        root = Path(self.get_parameter('session_dir').value)
+        if not self.get_parameter('dry_run').value:
+            for plant_id in ids:
+                sample = root/plant_id/'soil_measurement.json'
+                if not sample.is_file():
+                    raise ValueError(f'{plant_id}: data sensor sesi ini belum tersimpan.')
+                measurement = json.loads(sample.read_text())
+                no_sensor_ok = (measurement.get('sensor_available') is False and not self.get_parameter('sensor_required').value
+                                and measurement.get('samples') == [])
+                if (measurement.get('session_id') != root.name or measurement.get('plant_id') != plant_id
+                        or not (measurement.get('samples') or no_sensor_ok) or measurement.get('sampled_while_inserted') is not True):
+                    raise ValueError(f'{plant_id}: identitas/pembacaan sensor sesi tidak valid.')
+        self.status('processing', message='Semua tanaman selesai; memproses scan dan semantic map')
+        commands = [
+            ['ros2', 'run', 'mrm1_semantic_mapping', 'plant_density_offline', str(root),
+             '--model', str(self.get_parameter('model').value),
+             '--segment', '--imgsz', '640', '--soil-imgsz', '1280'],
+            ['ros2', 'run', 'mrm1_semantic_mapping', 'semantic_plant_map', str(root),
+             '--registry', self.get_parameter('registry').value, '--analysis', 'analysis_seg']]
+        for command in commands:
+            subprocess.run(command, timeout=14400, check=True)
+        path = root/'semantic_map'/'semantic_map.json'
+        doc = json.loads(path.read_text())
+        mapped = {p['id'] for p in doc['plants']}
+        if set(ids)-mapped:
+            missing = ', '.join(sorted(set(ids)-mapped))
+            if not self.get_parameter('semantic_partial_ok').value:
+                raise ValueError('Semantic map belum memuat semua tanaman misi: '+missing)
+            # Penancapan lengan sudah selesai untuk semua tanaman; tanaman yang tidak terdeteksi oleh
+            # YOLO (mis. gelap/polybag tak terlihat) hanya tidak masuk peta semantic -> peringatan.
+            self.log(f'Semantic map parsial: tanaman belum masuk peta ({missing}); misi lengan tetap dianggap selesai.', error=True)
+        info = json.loads((root/'mission_info.json').read_text())
+        doc.update(session_id=root.name, session_started_at=info['started'],
+                   soil_measurements_csv='../soil_measurements.csv',
+                   generated_at=datetime.now().astimezone().isoformat())
+        for plant in doc['plants']:
+            targets = list((root/plant['id']).glob('*/soil_target.json'))
+            if len(targets) != 1:
+                raise ValueError(f"{plant['id']}: target tanah kunjungan tidak unik/tidak tersimpan.")
+            target = json.loads(targets[0].read_text())
+            if target.get('session_id') != root.name or target.get('plant_id') != plant['id']:
+                raise ValueError('Identitas target tanah tidak sesuai sesi.')
+            from mrm1_semantic_mapping.soil_geometry import SOIL_VALIDATION
+            plant['soil_target'] = dict(xyz_map=target['soil_surface_map'], points=target['soil_points'],
+                                       validation=SOIL_VALIDATION, frame_id='map',
+                                       source=target.get('source', 'session_scan+local_depth'), scan_frame=target['frame'])
+            plant['arm_target_at_visit'] = target
+            sample = root/plant['id']/'soil_measurement.json'
+            if sample.exists():
+                plant['soil_measurement'] = json.loads(sample.read_text())
+        path.write_text(json.dumps(doc, indent=2))
+        info.update(phase='done', completed_at=doc['generated_at'],
+                    semantic_map='semantic_map/semantic_map.json', soil_csv='soil_measurements.csv')
+        (root/'mission_info.json').write_text(json.dumps(info, indent=2))
+
+    def backoff(self):
+        """Mundur lurus pelan (keepalive cmd_vel, watchdog teleop Jetson 0.5 s)."""
+        speed = float(self.get_parameter('backoff_speed').value)
+        duration = float(self.get_parameter('backoff_m').value) / speed
+        url = self.get_parameter('gateway').value + '/api/cmd_vel'
+        end = time.time() + duration
+        while time.time() < end:
+            if not _post(url, {'linear': -speed, 'angular': 0.0}, timeout=0.5).get('success'):
+                break
+            time.sleep(0.1)
+        _post(url, {'linear': 0.0, 'angular': 0.0})
+
+    # ------------------------------------------------------------ misi
+    def check_semantic_sources(self, ids):
+        """Semantic map lama sebagai prior titik tanah: tiap ID wajib punya target tervalidasi dan alamat registry
+        yang sama dengan saat peta dibuat. Gagal di sini = robot belum bergerak sama sekali."""
+        path = self.get_parameter('semantic_map_path').value
+        if not path:
+            return
+        from mrm1_semantic_mapping.soil_map_target import load_target
+        problems = []
+        for pid in ids:
+            try:
+                _, doc = load_target(path, pid)
+                old = next(row for row in doc['plants'] if row['id'] == pid)
+                address = self.registry[pid]
+                if abs(old['x'] - address['x']) > .01 or abs(old['y'] - address['y']) > .01:
+                    problems.append(f'{pid}: alamat tanaman berubah sejak semantic map dibuat')
+            except (ValueError, KeyError, StopIteration) as exc:
+                problems.append(f'{pid}: {exc}')
+        if problems:
+            raise ValueError('Semantic map lama tidak memenuhi syarat: ' + '; '.join(problems))
+
+    def ask_operator(self, pid, message, retryable):
+        """Tunggu keputusan operator (berkas JSON {"action": retry|skip|abort}). Bila tidak aman diulang
+        (mis. sensor mungkin masih tertancap), hanya 'abort' yang diterima."""
+        path = Path(self.get_parameter('decision_path').value).expanduser()
+        path.unlink(missing_ok=True)
+        self.status('needs_operator', pid, message, retryable=retryable)
+        self.log(f'{pid}: menunggu keputusan operator ({"ulangi/lewati/hentikan" if retryable else "hanya hentikan"})', error=True)
+        end = time.time() + 6 * 3600
+        while time.time() < end:
+            if not rclpy.ok():                       # SIGTERM/shutdown (mis. gateway restart): jangan menggantung sampai SIGKILL
+                return 'abort'
+            if path.is_file():
+                try:
+                    action = json.loads(path.read_text()).get('action')
+                except (OSError, ValueError):
+                    action = None
+                path.unlink(missing_ok=True)
+                if action == 'abort' or (retryable and action in ('retry', 'skip')):
+                    return action
+            time.sleep(0.5)
+        return 'abort'
+
+    def set_aside(self, pid, reason, attempt, station='depan'):
+        """Pindahkan frame percobaan yang gagal ke luar sesi, supaya tidak ikut diproses menjadi semantic map."""
+        session = self.get_parameter('session_dir').value
+        if not session:
+            return
+        folder = pid if station == 'depan' else f'{pid}__{station}'
+        source = Path(session) / folder
+        if source.is_dir():
+            target = WS / 'hasil' / 'soil_missions' / Path(session).name / 'dilewati' / f'{folder}_{reason}{attempt}_{datetime.now():%H%M%S}'
+            target.parent.mkdir(parents=True, exist_ok=True)
+            source.rename(target)
+
+    def visit(self, pid, dry, integrated, prev='', station='depan'):
+        """Satu kunjungan: Nav2 -> tilt -> (scan 3 sudut) -> target tanah -> tancap -> mundur.
+        Mengembalikan (ok, goal, msg_nav, msg_scan, msg_ins, retryable, reason)."""
+        plant = self.registry[pid]
+        self.current_pid = pid
+        goal = self.approach_goal(plant, station)
+        self.log(f'=== {pid} [{station}]: ke {station} polybag ({goal[0]:.2f}, {goal[1]:.2f}, {math.degrees(goal[2]):.0f} deg)')
+        self.status('navigating', pid, 'Menuju depan polybag', dry_run=dry)
+        # Jalur buatan operator: titik antara yang dilewati berurutan sebelum tujuan akhir.
+        ok_nav, msg_nav = True, ''
+        # Jalur khusus untuk asal tertentu (via_from[prev]) menggantikan jalur bawaan (via).
+        routes = plant.get('via_from') or {}
+        chosen = (routes.get(prev) if prev and routes.get(prev) else plant.get('via')) if station == 'depan' else None   # jalur wp hanya untuk stasiun depan
+        via = [v for v in (chosen or []) if isinstance(v, (list, tuple)) and len(v) >= 2]
+        if via:
+            self.log(f'{pid}: jalur {"dari " + prev if prev and routes.get(prev) else "bawaan"} ({len(via)} wp)')
+        for index, point in enumerate(via):
+            nxt = via[index + 1] if index + 1 < len(via) else goal
+            heading = math.atan2(nxt[1] - point[1], nxt[0] - point[0])
+            self.log(f'{pid}: titik jalur {index + 1}/{len(via)} ({point[0]:.2f}, {point[1]:.2f})')
+            self.status('navigating', pid, f'Titik jalur {index + 1}/{len(via)}', dry_run=dry)
+            ok_nav, msg_nav = self.navigate((float(point[0]), float(point[1]), heading), via=True)
+            if not ok_nav:
+                msg_nav = f'titik jalur {index + 1}: {msg_nav}'
+                break
+        if ok_nav:
+            ok_nav, msg_nav = self.navigate(goal)
+        self.log(f'{pid} Nav2: {msg_nav}', error=not ok_nav)
+        msg_scan = msg_ins = '-'
+        ok_scan = ok_ins = False
+        route_only = bool(self.get_parameter('route_only').value)
+        if ok_nav and route_only:
+            self.status('navigating', pid, 'Tiba di polybag (uji rute)', dry_run=True)
+            time.sleep(2.0)                              # jeda singkat agar kedatangan terlihat
+        if ok_nav and station == 'seberang' and not route_only:
+            # Stasiun seberang: hanya memindai (tiga tilt); tanpa target tanah dan penancapan.
+            self.status('camera', pid, 'Mengatur tilt kamera (stasiun seberang)')
+            ok_tilt, msg_tilt = self.set_tilt()
+            if ok_tilt and integrated:
+                ok_tilt, msg_tilt = self.capture_plant(pid, station)
+            self.log(f'{pid} seberang: {msg_tilt}', error=not ok_tilt)
+            ok_scan, msg_scan, ok_ins, msg_ins = ok_tilt, msg_tilt, True, 'tanpa penancapan (stasiun seberang)'
+        if ok_nav and not route_only and station == 'depan':
+            self.status('camera', pid, 'Mengatur tilt kamera')
+            ok_tilt, msg_tilt = self.set_tilt()
+            self.log(f'{pid} {msg_tilt}', error=not ok_tilt)
+            if integrated and ok_tilt:
+                ok_tilt, msg_tilt = self.capture_plant(pid)
+            self.status('scanning', pid, 'Menentukan target tanah dari semantic map sebelumnya' if self.get_parameter('semantic_map_path').value else 'Mencari tanah dalam polybag')
+            context_ok, context_message = self.set_soil_context(pid)
+            ok_scan, msg_scan = (self.call(self.scan, timeout=360.0) if ok_tilt and context_ok
+                                 else (False, context_message if not context_ok else 'Scan dilewati: tilt kamera gagal'))
+            self.log(f'{pid} scan: {msg_scan}', error=not ok_scan)
+            if ok_scan and not dry:
+                self.status('inserting', pid, 'Reposisi basis dan penancapan sensor')
+                ok_ins, msg_ins = self.call(self.insert, timeout=600.0)
+                self.log(f'{pid} tancap: {msg_ins}', error=not ok_ins)
+                if ok_ins:
+                    self.status('backoff', pid, 'Sensor sudah keluar; basis mundur')
+                    self.backoff()
+        ok = ok_nav if route_only else (ok_nav and ok_scan and (dry or ok_ins))
+        # Operator boleh memilih scan ulang / lewati juga setelah penancapan gagal, tetapi harus memeriksa
+        # dulu bahwa sensor tidak masih tertancap (peringatan ditambahkan pada pesan).
+        retryable = True
+        reason = '' if ok else (f'Navigasi: {msg_nav}' if not ok_nav else f'Scan/target tanah: {msg_scan}' if not ok_scan else f'Penancapan: {msg_ins}')
+        if not ok and ok_scan and not dry and not ok_ins:
+            reason += ' | PERIKSA dulu: pastikan sensor tidak masih tertancap/lengan aman sebelum scan ulang atau lewati.'
+        return ok, goal, msg_nav, msg_scan, msg_ins, retryable, reason
+
+    def run(self):
+        ids = [i for i in self.get_parameter('plants').value if i]
+        plan_file = str(self.get_parameter('plan_file').value or '').strip()
+        plan_text = Path(plan_file).expanduser().read_text() if plan_file else str(self.get_parameter('plan').value or '').strip()
+        stops = json.loads(plan_text) if plan_text else [dict(plant=i, station='depan') for i in ids]
+        ids = list(dict.fromkeys(stop['plant'] for stop in stops if stop.get('station', 'depan') == 'depan')) or ids
+        unknown = [i for i in ids if i not in self.registry]
+        if not ids or unknown:
+            self.log(f'Daftar tanaman kosong / tidak dikenal: {unknown or ids}. '
+                     f'Tersedia: {", ".join(sorted(self.registry))}', error=True)
+            return
+        time.sleep(2.0)                                   # TF terisi
+        start_pose = self.pose()                          # titik awal misi (frame map) untuk kembali di akhir
+        path = Path(self.get_parameter('csv_path').value).expanduser()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        dry = bool(self.get_parameter('dry_run').value)
+        integrated = bool(self.get_parameter('integrated').value)
+        if integrated and not self.get_parameter('session_dir').value:
+            raise ValueError('Misi terpadu membutuhkan sesi baru (session_dir).')
+        self.check_semantic_sources(ids)
+        interactive = bool(self.get_parameter('decision_path').value)
+        done_ids, skipped = [], []
+        with path.open('w', newline='') as handle:
+            writer = csv.writer(handle)
+            writer.writerow(['waktu', 'plant_id', 'stasiun', 'goal_x', 'goal_y', 'goal_yaw_deg', 'nav', 'scan', 'insert', 'hasil'])
+            prev = ''
+            for stop_no, stop in enumerate(stops, 1):
+                pid, station = stop['plant'], stop.get('station', 'depan')
+                label = pid if station == 'depan' else f'{pid} (seberang)'
+                attempt = 0
+                while True:
+                    attempt += 1
+                    ok, goal, msg_nav, msg_scan, msg_ins, retryable, reason = self.visit(pid, dry, integrated, prev, station)
+                    writer.writerow([f'{datetime.now():%H:%M:%S}', pid, station, f'{goal[0]:.3f}', f'{goal[1]:.3f}',
+                                     f'{math.degrees(goal[2]):.1f}', msg_nav, msg_scan, msg_ins, 'ok' if ok else 'gagal'])
+                    handle.flush()
+                    if ok:
+                        if station == 'depan':
+                            done_ids.append(pid)
+                        break
+                    if not interactive:
+                        self.status('failed', pid, reason)
+                        return
+                    action = self.ask_operator(label, reason, retryable)
+                    if action == 'abort':
+                        self.status('failed', pid, reason + ' (misi dihentikan operator)')
+                        return
+                    self.set_aside(pid, 'ulang' if action == 'retry' else 'lewati', attempt, station)
+                    if action == 'skip':
+                        skipped.append(label)
+                        self.log(f'{label} dilewati operator')
+                        break
+                prev = pid
+                self.status('plant_done', pid, 'Stasiun selesai' if station == 'seberang' else 'Tanaman selesai', completed=stop_no, total=len(stops), skipped=skipped)
+        if bool(self.get_parameter('return_home').value) and start_pose is not None:
+            self.status('returning', message='Kembali ke titik awal', completed=len(done_ids) + len(skipped), total=len(ids), skipped=skipped)
+            ok_home, msg_home = self.navigate(start_pose)
+            self.log(f'Kembali ke titik awal ({start_pose[0]:.2f}, {start_pose[1]:.2f}): {msg_home}', error=not ok_home)
+        elif bool(self.get_parameter('return_home').value):
+            self.log('Pose awal tidak tersedia; robot tidak kembali ke titik awal.', error=True)
+        if not done_ids:
+            self.status('failed', message='Tidak ada tanaman yang selesai.', completed=0, total=len(ids), skipped=skipped)
+            return
+        if integrated:
+            self.generate_session_map(done_ids)
+        self.status('done', message='Misi selesai' + (f'; dilewati: {", ".join(skipped)}' if skipped else ''),
+                    completed=len(done_ids), total=len(ids), skipped=skipped)
+        self.log(f'Misi selesai; hasil: {path}')
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = ArmPlantMission()
+    executor = MultiThreadedExecutor(num_threads=2)
+    executor.add_node(node)
+    spin = threading.Thread(target=executor.spin, daemon=True)
+    spin.start()
+    trail = threading.Thread(target=node._trail_loop, daemon=True)
+    trail.start()
+    try:
+        node.run()
+    except Exception as exc:
+        node.status('failed', message=str(exc))
+        node.log(f'Misi gagal: {exc}', error=True)
+        if getattr(node, 'navigation_generation', None) is not None:
+            _post(node.get_parameter('gateway').value + '/api/nav2/cancel-goal', {'generation': node.navigation_generation})
+        _post(node.get_parameter('gateway').value + '/api/cmd_vel', {'linear': 0.0, 'angular': 0.0})
+    except KeyboardInterrupt:
+        node.status('cancelled', message='Misi dihentikan operator')
+        if getattr(node, 'navigation_generation', None) is not None:
+            _post(node.get_parameter('gateway').value + '/api/nav2/cancel-goal', {'generation': node.navigation_generation})
+        _post(node.get_parameter('gateway').value + '/api/cmd_vel', {'linear': 0.0, 'angular': 0.0})
+    finally:
+        node.trail_stop.set()
+        trail.join(timeout=3.0)
+        node.scan_frame = ''
+        node.set_parameters([rclpy.parameter.Parameter('session_dir', value=''),
+                             rclpy.parameter.Parameter('semantic_map_path', value='')])
+        try:
+            node.set_soil_context('')
+        except Exception:
+            pass
+        executor.shutdown()
+        spin.join(timeout=2.0)
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()

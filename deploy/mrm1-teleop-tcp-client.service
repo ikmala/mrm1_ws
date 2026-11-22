@@ -1,0 +1,19 @@
+[Unit]
+Description=MRM1 guarded reverse TCP teleop client (Jetson -> laptop)
+Wants=network-online.target
+After=network-online.target tailscaled.service mrm1-mobile-sensors.service
+Requires=mrm1-mobile-sensors.service
+
+[Service]
+Type=simple
+User=mrm1
+WorkingDirectory=/home/mrm1/mrm1_ws
+EnvironmentFile=-/etc/mrm1/teleop.env
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /home/mrm1/mrm1_ws/install/setup.bash && exec ros2 run mrm1_mobile teleop_tcp_client --ros-args -p teleop_hosts:=[100.65.166.116] -p teleop_port:=51003'
+Restart=always
+RestartSec=3
+KillSignal=SIGINT
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

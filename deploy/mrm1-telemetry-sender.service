@@ -1,0 +1,17 @@
+[Unit]
+Description=MRM1 read-only TCP telemetry sender
+Wants=network-online.target
+After=network-online.target tailscaled.service
+
+[Service]
+Type=simple
+User=mrm1
+WorkingDirectory=/home/mrm1/mrm1_ws
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /home/mrm1/mrm1_ws/install/setup.bash && exec ros2 run mrm1_mobile telemetry_tcp_sender'
+Restart=always
+RestartSec=3
+KillSignal=SIGINT
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

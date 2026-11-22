@@ -1,0 +1,18 @@
+[Unit]
+Description=MRM1 mobile-base sensors only (odometry and LiDAR)
+Wants=network-online.target
+After=network-online.target
+Before=mrm1-telemetry-sender.service
+
+[Service]
+Type=simple
+User=mrm1
+WorkingDirectory=/home/mrm1/mrm1_ws
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /home/mrm1/mrm1_ws/install/setup.bash && exec ros2 launch mrm1_mobile mobile.launch.py mode:=real'
+Restart=always
+RestartSec=3
+KillSignal=SIGINT
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

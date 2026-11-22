@@ -1,0 +1,51 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>mrm1_perception</name>
+  <version>0.1.0</version>
+  <description>Integrasi kamera (ZED SDK) + deteksi objek (YOLO) untuk MRM1.</description>
+  <maintainer email="tasukseskuu@gmail.com">ikmala</maintainer>
+  <license>Apache-2.0</license>
+
+  <depend>rclpy</depend>
+  <depend>sensor_msgs</depend>
+  <depend>std_msgs</depend>
+  <depend>mrm1_algorithms</depend>
+  <depend>mrm1_msgs</depend>
+
+  <exec_depend>cv_bridge</exec_depend>
+  <exec_depend>web_video_server</exec_depend>
+  <exec_depend>python3-serial</exec_depend>
+  <!-- mode=real pakai zed_v4l2_stereo_publisher: ZED 2i diakses langsung
+       lewat V4L2 (cv2.VideoCapture, sudah ada via python3-opencv apt, tidak
+       ada exec_depend eksplisit, pola yang sama dipakai seluruh paket lain
+       di workspace ini yang mengimpor cv2) + rektifikasi stereo manual
+       (cv2.stereoRectify dari file kalibrasi pabrik ZED SDK), bukan ZED SDK
+       (pyzed)/zed_wrapper. nvargus-daemon di L4T R36.5.2 Jetson ini punya
+       bug dikonfirmasi (strace: openat ke
+       /sys/kernel/debug/clock/emc/possible_rates ENOENT, path lama yang
+       sudah tidak ada di clock framework kernel baru) yang bikin Argus
+       SEGV tiap ada klien connect, termasuk ZED SDK, yang secara internal
+       tetap mencoba Argus walau device sudah dipilih via serial number;
+       bug level paket NVIDIA nvidia-l4t-camera 36.5.2 (mungkin juga
+       nvidia-l4t-kernel), bukan hardware. Downgrade paket nvidia-l4t-camera
+       dicoba (apt simulasi, read-only) dan dibatalkan: rantai dependensi
+       exact-version menarik nvidia-l4t-multimedia + utils + nvidia-l4t-nvsci
+       (berpotensi CUDA juga), dinilai terlalu berisiko untuk robot produksi;
+       lihat mrm1_algorithms/zed_stereo_calib.py untuk detail lengkap dan
+       peringatan akurasi rektifikasi yang belum divalidasi di kamera nyata.
+       zed2i_rgbd_publisher (ZED SDK) masih ada di kode untuk kembali ke
+       depth/stereo penuh SDK bila bug Argus di atas suatu saat diperbaiki
+       NVIDIA. mrm1_algorithms (parse_zed_conf dkk.) sudah didaftarkan di
+       depend di atas.
+  -->
+
+  <test_depend>ament_copyright</test_depend>
+  <test_depend>ament_flake8</test_depend>
+  <test_depend>ament_pep257</test_depend>
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
