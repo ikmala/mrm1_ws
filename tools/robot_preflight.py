@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Pemeriksaan kesiapan (preflight) robot sebelum uji gerak.  TIDAK menggerakkan apa pun: hanya membaca.
+
+    python3 tools/robot_preflight.py            # dari laptop, lewat Tailscale
+Keluaran: tabel GO / NO-GO.  Satu NO-GO pada butir yang bertanda [WAJIB] berarti uji gerak TIDAK boleh dimulai.
+"""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+
+HOST = os.environ.get('MRM1_JETSON', 'mrm1@100.124.25.87')
+MAP = os.path.expanduser('~/mrm1_ws/maps/peta_Greenhouse.yaml')
+
+REMOTE = r'''
+cd ~/mrm1_ws_auto && source ros_auto.sh >/dev/null 2>&1; source install/setup.bash
+python3 - <<'PY'
+import json, subprocess, time
+def sh(cmd, timeout=15):
+    try: return subprocess.run(['bash', '-lc', cmd], capture_output=True, text=True, timeout=timeout).stdout.strip()
+    except Exception as e: return 'GALAT %s' % e
+r = {}
+r['uptime'] = sh('uptime -p')
+for s in ('mrm1-teleop-tcp-client', 'mrm1-telemetry-sender', 'mrm1-arm-tcp-client', 'mrm1-web-gateway', 'mrm1-nav-guard', 'mrm1-campus-firewall', 'mrm1-mobile-sensors', 'tailscaled', 'mrm1-camera-zenoh'):
+    r['svc_' + s] = sh('systemctl is-active ' + s)
+r['cmd_vel_publishers'] = sh("ros2 topic info /cmd_vel -v 2>/dev/null | awk '/Publisher count/{p=1} /Subscription count/{p=0} p && $1==\"Node\" && $2==\"name:\"{print $3}' | tr '\n' ' '")
+r['cmd_vel_nilai'] = sh('timeout 4 ros2 topic echo --once /cmd_vel --field linear.x 2>/dev/null | head -1')
+r['manual_active'] = sh('timeout 4 ros2 topic echo --once /auto/manual_active --field data 2>/dev/null | head -1')
+r['guard'] = sh('timeout 5 ros2 topic echo --once /auto/guard_state --field data 2>/dev/null | head -1')
+r['nav2_proses'] = sh("ps -eo args | grep -E 'nav2_|cmd_relay|state_relay|cancel_relay' | grep -v grep | wc -l")
+r['firewall_aturan'] = sh('sudo -n iptables -S INPUT 2>/dev/null | grep -c MRM1-CAMPUS') or '?'
+r['geofence_md5_peta'] = sh('md5sum ~/mrm1_ws/maps/peta_Greenhouse.pgm | cut -d" " -f1')
+r['geofence_json'] = sh('cat ~/mrm1_ws/maps/peta_Greenhouse_geofence.json 2>/dev/null')
+r['wifi'] = sh("nmcli -t -f DEVICE,STATE dev | grep '^wl' | tr '\n' ' '")
+r['internet_ms'] = sh("ping -c 2 -W 2 1.1.1.1 2>/dev/null | tail -1 | cut -d'/' -f5")
+r['lidar_scan'] = sh('timeout 5 ros2 topic hz /scan 2>&1 | grep "average rate" | tail -1')
+r['odom'] = sh('timeout 5 ros2 topic hz /odom 2>&1 | grep "average rate" | tail -1')
+r['waktu_jetson'] = time.time()          # diambil PALING AKHIR supaya selisih jam tidak tercampur durasi pemeriksaan
+print(json.dumps(r))
+PY
+'''
+
+
+def main():
+    t0 = time.time()
+    proc = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', HOST, REMOTE], capture_output=True, text=True, timeout=120)
+    lines = [ln for ln in proc.stdout.strip().splitlines() if ln.startswith('{')]
+    if not lines:
+        print('NO-GO: Jetson tidak terjangkau atau pemeriksaan gagal:', (proc.stderr.strip().splitlines() or ['?'])[-1])
+        return 2
+    r = json.loads(lines[-1])
+    try:
+        guard = json.loads(r['guard']) if r['guard'].startswith('{') else {}
+    except ValueError:
+        guard = {}
+    try:
+        geo = json.loads(r['geofence_json'])
+    except ValueError:
+        geo = {}
+    local_md5 = hashlib.md5(open(MAP.replace('.yaml', '.pgm'), 'rb').read()).hexdigest()
+    skew = abs(time.time() - r['waktu_jetson'])
+    pubs = r['cmd_vel_publishers'].split()
+    checks = []
+
+    def add(name, ok, detail, must=True):
+        checks.append((name, ok, detail, must))
+
+    for s in ('mrm1-teleop-tcp-client', 'mrm1-nav-guard', 'mrm1-web-gateway', 'mrm1-mobile-sensors', 'mrm1-campus-firewall'):
+        add('layanan %s aktif' % s, r['svc_' + s] == 'active', r['svc_' + s])
+    for s in ('mrm1-telemetry-sender', 'mrm1-arm-tcp-client', 'tailscaled'):
+        add('layanan %s aktif' % s, r['svc_' + s] == 'active', r['svc_' + s], must=False)
+    add('tepat 1 penerbit /cmd_vel (teleop_tcp_client)', pubs == ['teleop_tcp_client'], ' '.join(pubs) or 'tidak ada')
+    add('/cmd_vel bernilai nol', r['cmd_vel_nilai'] in ('0.0', '-0.0'), r['cmd_vel_nilai'] or 'tidak terbaca')
+    add('kendali manual tidak aktif', r['manual_active'] == 'False', r['manual_active'] or 'tidak terbaca')
+    add('penjaga melapor dan DISARMED', guard.get('state') == 'DISARMED', str(guard.get('state')))
+    add('penjaga melihat tepat 1 penerbit /cmd_vel', guard.get('cmd_vel_publishers') == 1, str(guard.get('cmd_vel_publishers')))
+    add('lidar /scan mengalir', 'average rate' in r['lidar_scan'], r['lidar_scan'] or 'tidak ada')
+    add('odometri /odom mengalir', 'average rate' in r['odom'], r['odom'] or 'tidak ada')
+    add('tidak ada sesi Nav2/relay tersisa', r['nav2_proses'] == '0', r['nav2_proses'] + ' proses', must=False)
+    add('geofence disetujui operator', geo.get('reviewed') is True, 'reviewed=%s' % geo.get('reviewed'))
+    add('geofence cocok dengan peta Jetson dan laptop', geo.get('map_md5') == r['geofence_md5_peta'] == local_md5, '%s / %s / %s' % (str(geo.get('map_md5'))[:6], r['geofence_md5_peta'][:6], local_md5[:6]))
+    add('jam Jetson dan laptop selisih < 2 s', skew < 2.0, '%.1f s' % skew, must=False)
+    add('WiFi Jetson tersambung', r['wifi'].count(':connected') >= 1, r['wifi'].strip(), must=False)
+    add('kamera mati (tidak membanjiri link)', r['svc_mrm1-camera-zenoh'] != 'active', r['svc_mrm1-camera-zenoh'], must=False)
+    width = max(len(c[0]) for c in checks)
+    nogo = 0
+    for name, ok, detail, must in checks:
+        mark = 'GO   ' if ok else ('NO-GO' if must else 'catatan')
+        nogo += (not ok) and must
+        print('%-8s %-*s  %s%s' % (mark, width, name, detail, '' if must else '  (tidak wajib)'))
+    print('\nHASIL: %s  (%d butir wajib gagal; %.0f detik; Jetson %s)' % ('GO' if not nogo else 'NO-GO', nogo, time.time() - t0, r['uptime']))
+    return 0 if not nogo else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,0 +1,46 @@
+# Prosedur uji robot: rantai Nav terjaga (nomor 6)
+
+Status 2026-11-22: **belum dijalankan**; menunggu orang di robot.  Semua uji di bawah menggerakkan motor.  Jangan jalankan tanpa syarat umum.
+
+## Syarat umum (semua wajib, sebelum uji apa pun)
+1. Ada orang di dekat robot dengan **tombol stop fisik di tangan**, area di sekitar robot kosong.
+2. `python3 tools/robot_preflight.py` (laptop) menghasilkan **HASIL: GO**.
+3. Uji bangku (tahap B): **roda/track terangkat bebas**.  Tahap T3 (lantai) hanya setelah tahap B lulus semua dan Anda mengonfirmasi.
+4. Kecepatan: bangku 0,10 m/s (dikunci di `robot_bench.py`); batas penjaga 0,25 m/s.  Hentikan SEGERA (tombol stop fisik, lalu `STOP` di aplikasi) bila ada gerak tak terduga.
+
+## Tahap B: uji bangku (roda diangkat), di Jetson
+```
+# 1. ganti penjaga layanan dengan instans uji (require_amcl=false; di bangku tidak ada lokalisasi bermakna)
+sudo systemctl stop mrm1-nav-guard
+cd ~/mrm1_ws_auto && source ros_auto.sh && source install/setup.bash
+nohup ros2 run mrm1_mobile nav_cmd_guard --ros-args -p require_amcl:=false > ~/guard_bench.log 2>&1 &
+# 2. kering dulu (tidak pernah ARM)
+python3 robot_bench.py --dry-run
+# 3. uji: A nominal+STOP, B detak hilang, C Nav2 berhenti, D penerbit liar
+python3 robot_bench.py --run A,B,C,D --confirm-wheels-lifted
+# 4. PULIHKAN penjaga layanan (wajib, juga bila uji dibatalkan)
+pkill -INT -f "nav_cmd_guard --ros-args -p require_amcl:=false"; sudo systemctl start mrm1-nav-guard
+python3 ~/mrm1_ws/tools/robot_preflight.py   # dari laptop: harus GO lagi
+```
+Kriteria lulus (angka dari simulasi dan uji bangku sebelumnya): A STOP -> `/cmd_vel` nol <= 0,5 s; B TRIPPED ~5 s dengan skala 0,5 setelah 2 s; C HOLD < 2 s;
+D TRIPPED <= 4 s (alasan "penerbit /cmd_vel = 2").  Setiap skenario berakhir dengan roda berhenti penuh.
+
+### Uji yang butuh tindakan orang di robot/aplikasi (tahap B, penjaga uji berjalan)
+| Uji | Tindakan | Hasil yang benar |
+|---|---|---|
+| Kendali manual mengambil alih | saat ACTIVE (`--run A` ditahan), ARM teleop basis di aplikasi lalu gerakkan | penjaga DISARMED < 1 s, perintah manual yang berlaku |
+| Lidar mati sungguhan | saat ACTIVE, cabut kabel/daya lidar | TRIPPED "/scan basi" <= 1 s, roda berhenti |
+| Jaringan putus sungguhan | aplikasi mengirim detak lewat jaringan; putuskan: `tailscale down` di laptop | skala 0,5 setelah 2 s, TRIPPED ~5 s, roda berhenti; jarak henti <= 0,9 m pada 0,25 m/s |
+| Tombol stop fisik | saat roda berputar, tekan tombol | roda berhenti; catat apakah daya motor terputus (bukan hanya perintah nol); lepas dan pastikan robot tidak bergerak sendiri |
+| Pembatalan saat bergerak | saat ACTIVE dengan goal aktif (butuh T3), `STOP`/`DISARM` | goal dibatalkan (ack di `/auto/cancel_ack`), robot berhenti, tidak melanjutkan setelah ARM ulang |
+
+## Tahap T3: lantai, goal pendek 0,5 m (setelah tahap B lulus dan Anda mengonfirmasi)
+1. Robot di titik awal dengan pose diketahui; di aplikasi: pose awal -> usulan lidar -> konfirmasi -> **start sesi dengan "izinkan gerak otonom"** (`motion=true`).
+2. Verifikasi harus **siap** (lidar cocok peta); bila tidak, JANGAN ARM; periksa pose.  ARM hanya bila siap.
+3. Kirim satu goal 0,5 m di depan robot (di dalam geofence).  Satu orang memegang tombol stop fisik.
+4. Ulangi dengan pemutusan jaringan sengaja (`tailscale down`) di tengah gerak: robot berhenti dalam jarak yang dihitung.
+5. Naikkan jarak bertahap (0,5 -> 1 -> 2 m) hanya setelah tiap langkah lulus.
+
+## Hentikan segera dan kembalikan ke keadaan aman
+`STOP` di aplikasi; `curl -X POST http://100.124.25.87:9091/api/nav/stop`; di Jetson `sudo systemctl restart mrm1-nav-guard` (kembali DISARMED).
+Pulihkan penjaga layanan bila instans uji masih berjalan (langkah 4 di atas).
