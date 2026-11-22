@@ -30,8 +30,8 @@ class TeleopTcpClient(Node):
         self.declare_parameter('teleop_port', 51003)
         self.declare_parameter('teleop_token', '')
         self.declare_parameter('command_timeout', 0.5)
-        self.declare_parameter('max_linear', 1.00)
-        self.declare_parameter('max_angular', 2.80)
+        self.declare_parameter('max_linear', 0.25)
+        self.declare_parameter('max_angular', 0.80)
         self.declare_parameter('cmd_vel_topic', '/cmd_vel')
         # Saluran Nav2 terjaga (docs/saluran_perintah_terjaga.md): perintah dari /auto/guarded_cmd diteruskan HANYA bila operator manual tidak ARMED
         # dan perintahnya segar. Perintah manual selalu menang. Matikan dengan auto_enabled:=false.

@@ -18,11 +18,17 @@ def _amcl(**kw):
 GOOD = dict(score=0.93, inlier=0.95)
 
 
-def test_launch_command_never_enables_cmd_relay_and_passes_pose():
+def test_launch_command_cmd_relay_is_off_by_default_and_passes_pose():
     cmd = ' '.join(build_launch_command('/m/peta.yaml', (1.0, -2.0, 0.5)))
     assert 'cmd_relay:=false' in cmd and 'cmd_relay:=true' not in cmd
     assert 'initial_x:=1.0000' in cmd and 'initial_y:=-2.0000' in cmd and 'initial_yaw:=0.50000' in cmd
     assert 'MRM1_ROS_DOMAIN_ID=2' in cmd and 'map:=/m/peta.yaml' in cmd and 'src_domain:=0' in cmd
+
+
+def test_launch_command_enables_cmd_relay_only_when_explicitly_requested():
+    cmd = ' '.join(build_launch_command('/m/peta.yaml', (1.0, -2.0, 0.5), cmd_relay=True))
+    assert 'cmd_relay:=true' in cmd and 'cmd_relay:=false' not in cmd
+    assert 'cmd_relay:=false' in ' '.join(build_launch_command('/m/peta.yaml', (1.0, -2.0, 0.5), cmd_relay=False))
 
 
 def test_ready_when_everything_is_good():

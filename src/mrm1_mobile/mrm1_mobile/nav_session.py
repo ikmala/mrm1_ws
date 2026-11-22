@@ -39,13 +39,14 @@ def _wrap_deg(rad):
     return math.degrees(math.remainder(rad, 2 * math.pi))
 
 
-def build_launch_command(map_yaml, pose, robot_domain=0):
-    """Perintah shell peluncuran sandbox Nav2.  cmd_relay SENGAJA tidak diaktifkan (jalur perintah ke robot bukan urusan sesi ini)."""
+def build_launch_command(map_yaml, pose, robot_domain=0, cmd_relay=False):
+    """Perintah shell peluncuran sandbox Nav2.  cmd_relay (jalur perintah Nav2 ke penjaga) BAWAAN MATI; hanya menyala bila operator memintanya
+    secara eksplisit (`motion`).  Walau menyala, robot hanya bergerak bila penjaga di-ARM (syarat ARM: verifikasi lidar-peta siap)."""
     x, y, yaw = pose
     return ['bash', '-lc',
             'export MRM1_ROS_DOMAIN_ID=2; source ~/mrm1_ws_auto/ros_auto.sh >/dev/null 2>&1; '
             f'exec ros2 launch mrm1_mobile jetson_nav2.launch.py map:={map_yaml} initial_x:={x:.4f} initial_y:={y:.4f} initial_yaw:={yaw:.5f} '
-            f'src_domain:={robot_domain} cmd_relay:=false']
+            f'src_domain:={robot_domain} cmd_relay:={"true" if cmd_relay else "false"}']
 
 
 def pose_error(grid, pose, min_clearance=0.15):
@@ -211,12 +212,12 @@ def stop_session(timeout=15.0):
     return True
 
 
-def start_session(map_yaml, pose):
+def start_session(map_yaml, pose, cmd_relay=False):
     stop_session()
     os.makedirs(LOG_DIR, exist_ok=True)
     log = open(os.path.join(LOG_DIR, 'nav_session_%s.log' % time.strftime('%Y%m%d_%H%M%S')), 'w')
-    proc = subprocess.Popen(build_launch_command(map_yaml, pose), stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-    state = dict(running=True, pid=proc.pid, map=map_yaml, requested=list(pose), started=time.time(), log=log.name)
+    proc = subprocess.Popen(build_launch_command(map_yaml, pose, cmd_relay=cmd_relay), stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    state = dict(running=True, pid=proc.pid, map=map_yaml, requested=list(pose), started=time.time(), log=log.name, motion=bool(cmd_relay))
     _save_state(state)
     return state
 
@@ -383,7 +384,7 @@ def cmd_start(args):
     problem = pose_error(_grid(args.map), (args.x, args.y, args.yaw))
     if problem:
         return dict(ok=False, error=problem)                        # tidak menyentuh sesi yang sedang berjalan
-    state = start_session(args.map, (args.x, args.y, args.yaw))
+    state = start_session(args.map, (args.x, args.y, args.yaw), cmd_relay=args.cmd_relay)
     end = time.time() + args.timeout
     result = None
     while time.time() < end:
@@ -413,7 +414,7 @@ def cmd_stop(args):
 def cmd_status(args):
     state = _load_state()
     running = bool(state and state.get('running') and _alive(state['pid']))
-    return dict(ok=True, running=running, requested=state.get('requested') if state else None, map=state.get('map') if state else None,
+    return dict(ok=True, running=running, motion=bool(state.get('motion')) if state else False, requested=state.get('requested') if state else None, map=state.get('map') if state else None,
                 uptime_s=round(time.time() - state['started'], 1) if running else None)
 
 
@@ -430,6 +431,7 @@ def main(argv=None):
             p.add_argument('--map', default=DEFAULT_MAP)
         if name == 'start':
             p.add_argument('--timeout', type=float, default=120.0)
+            p.add_argument('--cmd-relay', action='store_true', help='nyalakan relay perintah Nav2 ke penjaga (gerak otonom diizinkan; tetap butuh ARM)')
     pg = sub.add_parser('goal')
     pg.set_defaults(fn=cmd_goal)
     for a in ('x', 'y', 'yaw', 'robot-x', 'robot-y'):

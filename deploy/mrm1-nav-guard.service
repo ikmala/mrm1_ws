@@ -1,0 +1,19 @@
+[Unit]
+Description=MRM1 penjaga perintah Nav terjaga (nav_cmd_guard): satu-satunya jalan perintah otonom ke motor
+Documentation=file:/home/mrm1/mrm1_ws/docs/README.md
+After=mrm1-teleop-tcp-client.service mrm1-mobile-sensors.service
+Wants=mrm1-teleop-tcp-client.service
+
+[Service]
+Type=simple
+User=mrm1
+WorkingDirectory=/home/mrm1/mrm1_ws_auto
+# Selalu mulai DISARMED; bila proses mati/restart, keadaan kembali DISARMED (aman).  Domain 0 (robot), dari ros_auto.sh.
+ExecStart=/bin/bash -lc 'source /home/mrm1/mrm1_ws_auto/ros_auto.sh >/dev/null 2>&1; exec ros2 run mrm1_mobile nav_cmd_guard'
+Restart=always
+RestartSec=2
+KillSignal=SIGINT
+TimeoutStopSec=8
+
+[Install]
+WantedBy=multi-user.target
