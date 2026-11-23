@@ -48,3 +48,19 @@ def test_navigate_refuses_goal_when_localization_stale():
         ok, msg = node.navigate((0, 0, 0))
     assert not ok and 'Lokalisasi macet' in msg
     post.assert_not_called()                  # goal TIDAK dikirim
+
+
+def test_overshoot_guard_cancels_when_robot_moves_away_after_approach():
+    node = make(999.9)
+    params = {'loc_stale_s': 2.0, 'loc_stale_grace_s': 3.0, 'gateway': 'http://x', 'integrated': False, 'goal_tol_xy': .27, 'goal_tol_yaw_deg': 16.0, 'nav_timeout_s': 30.0, 'overshoot_m': 0.5}
+    node.get_parameter = lambda k: types.SimpleNamespace(value=params[k])
+    poses = iter([(0.3, 0, 0), (0.6, 0, 0), (1.2, 0, 0)] + [(1.2, 0, 0)] * 5)
+    node.pose = lambda: next(poses)
+    calls = []
+    def fake_post(url, body, timeout=3.0):
+        calls.append(url)
+        return {'success': True, 'generation': 7}
+    with mock.patch.object(m, '_post', side_effect=fake_post), mock.patch.object(m.time, 'sleep'):
+        ok, msg = node.navigate((0.0, 0.0, 0.0), via=False)
+    assert not ok and 'menjauh' in msg
+    assert any(u.endswith('/api/nav2/cancel-goal') for u in calls)

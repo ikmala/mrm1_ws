@@ -88,7 +88,8 @@ class ArmPlantMission(Node):
         p('view_distance', 0.70)          # sumbu kamera -> pusat polybag; semua ID misi sensor
         p('tilt_deg', 45)
         p('servo_settle_s', 3.0)
-        p('goal_tol_xy', 0.17)            # Nav2 xy_goal_tolerance 0.15 (nav2_params, tidak diubah)
+        p('goal_tol_xy', 0.27)            # Nav2 xy_goal_tolerance 0.25 (nav2_params; dilonggarkan karena robot lambat/busur lebar)
+        p('overshoot_m', 0.5)             # pengaman: bila jarak ke goal naik > ini dari jarak terdekat (setelah sempat mendekat) -> goal dibatalkan
         p('goal_tol_yaw_deg', 16.0)       # Nav2 yaw_goal_tolerance 0.25 rad
         p('nav_timeout_s', 180.0)
         p('backoff_m', 0.25)
@@ -283,6 +284,7 @@ class ArmPlantMission(Node):
         settled_since = None
         inconsistent_since = None
         stale_since = None
+        best_dist = None
         while time.time() < deadline:
             if self.loc_fresh():
                 stale_since = None
@@ -311,6 +313,15 @@ class ArmPlantMission(Node):
                     return False, 'Navigasi gagal/digantikan sebelum scan.'
                 nav_done = nav.get('phase') == 'succeeded'
             pose = self.pose()
+            if pose:
+                dist_now = math.hypot(pose[0] - gx, pose[1] - gy)
+                best_dist = dist_now if best_dist is None else min(best_dist, dist_now)
+                limit = float(self.get_parameter('overshoot_m').value)
+                if best_dist < 1.0 and dist_now - best_dist > limit:
+                    if generation is not None:
+                        _post(self.get_parameter('gateway').value + '/api/nav2/cancel-goal', {'generation': generation})
+                    return False, (f'Robot menjauh dari goal setelah sempat mendekat (terdekat {best_dist * 100:.0f} cm, sekarang {dist_now * 100:.0f} cm); '
+                                   'goal dibatalkan agar robot tidak menabrak. Periksa kecepatan/putaran motor.')
             if pose and nav_done:
                 dxy = math.hypot(pose[0] - gx, pose[1] - gy)
                 dyaw = abs(math.atan2(math.sin(pose[2] - gyaw), math.cos(pose[2] - gyaw)))
