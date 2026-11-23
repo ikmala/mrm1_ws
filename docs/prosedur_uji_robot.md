@@ -54,4 +54,4 @@ Catatan: tetap kirim perintah NOL (bukan diam) di jeda antar gerakan, kalau tida
 Mematikan penjaga uji: pakai PID dari proses penjaga sendiri (`setsid nohup <biner> & GP=$!`; `kill -INT $GP`), BUKAN `pkill -f` atau `pgrep -f` (pola cocok dengan shell sendiri).
 
 ### Uji lurus 2026-11-23 (skenario F)
-Perintah 0,10 m/s, odometri 0,803 m (batas waktu 30 s), jarak sebenarnya (meteran) **0,85 m** -> odometri roda membaca ~5,5% terlalu pendek (SATU sampel; ulangi >= 3 kali sebelum dipakai mengoreksi).  Gerak mulus.  Rata-rata 0,027 m/s jauh di bawah perintah 0,10 m/s dan belum dijelaskan (dugaan deadband motor di lantai); F kini merekam telemetri per detik untuk menjelaskannya.
+Perintah 0,10 m/s, odometri 0,803 m (batas waktu 30 s), jarak sebenarnya (meteran) **0,803 m** (operator mengoreksi angka awal 85 cm) -> odometri roda COCOK dengan kenyataan pada uji ini (satu sampel; ulangi sebelum dianggap kalibrasi).  Gerak mulus.  Rata-rata 0,027 m/s jauh di bawah perintah 0,10 m/s dan belum dijelaskan (dugaan deadband motor di lantai); F kini merekam telemetri per detik untuk menjelaskannya.
