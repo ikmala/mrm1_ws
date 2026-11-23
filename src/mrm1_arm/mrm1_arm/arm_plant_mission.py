@@ -23,6 +23,7 @@ import csv
 import json
 import math
 import os
+import shlex
 import subprocess
 
 # Default = domain laptop lama (7 + Cyclone loopback). Tetap dikunci SEBELUM rclpy
@@ -58,8 +59,15 @@ MAST_X = 0.02            # sumbu tiang (kamera) di depan pusat base_footprint (U
 # Checkpoint laptop lama tetap jadi default; MRM1_MODEL_PATH memberi jalur Jetson
 # tanpa mengubah perilaku yang sudah teruji. Parameter ROS 'model' bisa menimpa
 # keduanya per-peluncuran (lihat declare_parameter di __init__).
+def density_command():
+    """Perintah analisis semantic.  Bila venv AI ada (ultralytics+torch CUDA, tidak ada di Python sistem), jalankan skrip dengan venv itu."""
+    py = os.environ.get('MRM1_AI_PYTHON') or str(Path.home() / 'venvs' / 'mrm1_ai' / 'bin' / 'python')
+    if os.path.isfile(py):
+        return f'{shlex.quote(py)} "$(ros2 pkg prefix mrm1_semantic_mapping)/lib/mrm1_semantic_mapping/plant_density_offline"'
+    return 'ros2 run mrm1_semantic_mapping plant_density_offline'
+
 DEFAULT_MODEL = Path(os.environ.get(
-    'MRM1_MODEL_PATH', str(Path.home() / 'grasp_ws' / 'runs' / 'melon_4cls' / 'seg_yolov8m2' / 'weights' / 'best.pt')))
+    'MRM1_MODEL_PATH', str(next((c for c in (Path.home() / 'models' / 'melon_4cls' / 'best.pt',) if c.is_file()), Path.home() / 'grasp_ws' / 'runs' / 'melon_4cls' / 'seg_yolov8m2' / 'weights' / 'best.pt'))))
 
 
 def _post(url, body, timeout=3.0):
@@ -547,9 +555,9 @@ class ArmPlantMission(Node):
                     raise ValueError(f'{plant_id}: identitas/pembacaan sensor sesi tidak valid.')
         self.status('processing', message='Semua tanaman selesai; memproses scan dan semantic map')
         commands = [
-            ['ros2', 'run', 'mrm1_semantic_mapping', 'plant_density_offline', str(root),
+            ['bash', '-c', density_command() + ' ' + shlex.join([str(root),
              '--model', str(self.get_parameter('model').value),
-             '--segment', '--imgsz', '640', '--soil-imgsz', '1280'],
+             '--segment', '--imgsz', '640', '--soil-imgsz', '1280'])],
             ['ros2', 'run', 'mrm1_semantic_mapping', 'semantic_plant_map', str(root),
              '--registry', self.get_parameter('registry').value, '--analysis', 'analysis_seg']]
         for command in commands:

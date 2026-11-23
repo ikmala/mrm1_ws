@@ -70,8 +70,15 @@ WS = Path.home() / 'mrm1_ws'
 # Checkpoint laptop lama tetap jadi default; MRM1_MODEL_PATH memberi jalur Jetson
 # tanpa menghapus default yang sudah teruji. Parameter ROS 'model' tetap bisa
 # menimpa keduanya per-peluncuran (lihat declare_parameter di bawah).
+def density_command():
+    """Perintah analisis semantic.  Bila venv AI ada (ultralytics+torch CUDA, tidak ada di Python sistem), jalankan skrip dengan venv itu."""
+    py = os.environ.get('MRM1_AI_PYTHON') or str(Path.home() / 'venvs' / 'mrm1_ai' / 'bin' / 'python')
+    if os.path.isfile(py):
+        return f'{shlex.quote(py)} "$(ros2 pkg prefix mrm1_semantic_mapping)/lib/mrm1_semantic_mapping/plant_density_offline"'
+    return 'ros2 run mrm1_semantic_mapping plant_density_offline'
+
 DEFAULT_MODEL = Path(os.environ.get(
-    'MRM1_MODEL_PATH', str(Path.home() / 'grasp_ws' / 'runs' / 'melon_4cls' / 'seg_yolov8m2' / 'weights' / 'best.pt')))
+    'MRM1_MODEL_PATH', str(next((c for c in (Path.home() / 'models' / 'melon_4cls' / 'best.pt',) if c.is_file()), Path.home() / 'grasp_ws' / 'runs' / 'melon_4cls' / 'seg_yolov8m2' / 'weights' / 'best.pt'))))
 
 
 def read_ply_xyz(path):
@@ -381,7 +388,7 @@ class SoilTarget(Node):
         analysis = frame / 'analysis_seg'
         metrics_path = analysis / 'metrics.json'
         metrics_path.unlink(missing_ok=True)  # hasil lama tidak boleh dipakai bila analisis baru gagal
-        proc = self._run(f'ros2 run mrm1_semantic_mapping plant_density_offline {shlex.quote(str(frame))} '
+        proc = self._run(f'{density_command()} {shlex.quote(str(frame))} '
                          f'--model {shlex.quote(str(self.get_parameter("model").value))} --segment '
                          f'--imgsz {self.get_parameter("imgsz").value} --select-target '
                          f'--soil-imgsz {self.get_parameter("soil_imgsz").value}', timeout=300)
