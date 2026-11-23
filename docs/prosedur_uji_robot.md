@@ -55,3 +55,7 @@ Mematikan penjaga uji: pakai PID dari proses penjaga sendiri (`setsid nohup <bin
 
 ### Uji lurus 2026-11-23 (skenario F)
 Perintah 0,10 m/s, odometri 0,803 m (batas waktu 30 s), jarak sebenarnya (meteran) **0,803 m** (operator mengoreksi angka awal 85 cm) -> odometri roda COCOK dengan kenyataan pada uji ini (satu sampel; ulangi sebelum dianggap kalibrasi).  Gerak mulus.  Rata-rata 0,027 m/s jauh di bawah perintah 0,10 m/s dan belum dijelaskan (dugaan deadband motor di lantai); F kini merekam telemetri per detik untuk menjelaskannya.
+
+### Uji bangku penuh di GREENHOUSE, roda diangkat (2026-11-23 12:2x), kecepatan 0,10 m/s, penjaga uji require_amcl=false
+A STOP -> /cmd_vel nol 0,30 s | B detak hilang -> TRIPPED 4,55 s (nol 4,59 s; kriteria ~5 s dengan skala 0,5 setelah 2 s) | C HOLD 0,56 s | D penerbit liar -> TRIPPED 1,16 s ("penerbit /cmd_vel = 2 (harus 1)"): 4/4 lulus.
+Jaringan di greenhouse: kedua adaptor WiFi Jetson otomatis ke TelU-Guest, internet normal, Tailscale langsung (~4 ms).  Preflight kadang NO-GO sesaat (penemuan DDS lambat via ssh; ulangi).
