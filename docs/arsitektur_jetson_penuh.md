@@ -13,6 +13,8 @@ Python dashboard: `PYTHONNOUSERSITE=1` + `PYTHONPATH=~/mrm1_dash/pylibs` (tautan
 Aplikasi (AppImage): alamat bawaan `ws://100.124.25.87:9091,ws://192.168.198.199:9091` (Tailscale lalu LAN kabel); preset hanya "Jetson langsung" dan "Jetson: Tailscale lalu LAN"; port dibaca dari alamat; gateway mengizinkan loopback, Tailscale, dan `MRM1_ALLOWED_NETS=192.168.198.0/24`.
 Klien robot: `telemetry-sender`, `teleop-tcp-client`, `arm-tcp-client` memakai drop-in `80-dashboard-local.conf` (host `127.0.0.1`); penerbit kamera: Zenoh ke `tcp/127.0.0.1:7447`; jam: `systemd-timesyncd` (NTP lewat internet/tethering), `mrm1-timesync` di-MASK (berkasnya di ~mrm1/backups).
 
+Unit lengkap: `deploy/jetson/mrm1-dashboard.service` (salinan dari Jetson).  **Variabel wajib:** `MRM1_RMW_IMPLEMENTATION=rmw_fastrtps_cpp` dan `MRM1_ROS_DOMAIN_ID=7`: `arm_ik_node` dan `soil_target` memaksa CycloneDDS (tidak terpasang di Jetson) kecuali ditimpa; tanpanya "Siapkan sistem" di Misi Terpadu gagal ("Node belum siap": IK arm, Target tanah, Penghentian).
+
 ## Terbukti (2026-11-23)
 Aplikasi hasil build -> gateway Jetson: 8 halaman lama termuat dan terhubung; Peta & Tanaman penuh (25 tanaman); Kamera "LIVE" dari Jetson (V4L2 -> Zenoh loopback -> penerima -> :8081); Nav2 lokal naik bersih (0 galat TF dan 0 "Message Filter dropping", dulu ~28/menit lewat WiFi); teleop/arm tersambung lokal dan DISARMED; /cmd_vel satu penerbit.
 ## BELUM terbukti / tersisa

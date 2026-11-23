@@ -1,0 +1,26 @@
+[Unit]
+Description=MRM1 gateway dashboard (peran laptop, dijalankan DI JETSON); aplikasi MRM terhubung ke sini
+After=network-online.target mrm1-web-gateway.service mrm1-mobile-sensors.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mrm1
+WorkingDirectory=/home/mrm1/mrm1_dash
+EnvironmentFile=-/etc/mrm1/teleop.env
+Environment=MRM1_WS_DIR=/home/mrm1/mrm1_dash
+Environment=MRM1_HTTP_PORT=9091
+Environment=MRM1_ALLOWED_NETS=192.168.198.0/24
+Environment=ROS_LOCALHOST_ONLY=1
+Environment=PYTHONNOUSERSITE=1
+Environment=MRM1_RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+Environment=MRM1_ROS_DOMAIN_ID=7
+Environment=PYTHONPATH=/home/mrm1/mrm1_dash/pylibs
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /home/mrm1/mrm1_dash/install/setup.bash && exec ros2 run mrm1_dashboard web_gateway --ros-args -p deployment_role:=laptop -p edge_gateway_url:=http://127.0.0.1:9093 -p workspace_setup_bash:=/home/mrm1/mrm1_dash/install/setup.bash'
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGINT
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target
