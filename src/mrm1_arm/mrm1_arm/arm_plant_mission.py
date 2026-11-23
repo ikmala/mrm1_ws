@@ -59,6 +59,19 @@ MAST_X = 0.02            # sumbu tiang (kamera) di depan pusat base_footprint (U
 # Checkpoint laptop lama tetap jadi default; MRM1_MODEL_PATH memberi jalur Jetson
 # tanpa mengubah perilaku yang sudah teruji. Parameter ROS 'model' bisa menimpa
 # keduanya per-peluncuran (lihat declare_parameter di __init__).
+LOW_LIGHT_MEAN = 45.0    # rata-rata kecerahan 0-255; foto lebih gelap dari ini hampir pasti tidak terdeteksi (sore hari: ~29)
+
+
+def frame_brightness(frame_dir):
+    """Rata-rata kecerahan rgb.png (0-255) atau None bila tidak terbaca.  Hanya peringatan; tidak menggagalkan misi."""
+    try:
+        import cv2
+        image = cv2.imread(str(Path(frame_dir) / 'rgb.png'))
+        return None if image is None else float(image.mean())
+    except Exception:
+        return None
+
+
 def density_command():
     """Perintah analisis semantic.  Bila venv AI ada (ultralytics+torch CUDA, tidak ada di Python sistem), jalankan skrip dengan venv itu."""
     py = os.environ.get('MRM1_AI_PYTHON') or str(Path.home() / 'venvs' / 'mrm1_ai' / 'bin' / 'python')
@@ -522,6 +535,10 @@ class ArmPlantMission(Node):
             if proc.returncode or len(frames) != 1:
                 return False, 'Scan RGB-D gagal/tidak menghasilkan satu frame.'
             frame = frames[0]
+            bright = frame_brightness(frame)
+            if bright is not None and bright < LOW_LIGHT_MEAN:
+                self.log(f'PERINGATAN cahaya rendah: kecerahan foto {bright:.0f}/255 (<{LOW_LIGHT_MEAN:.0f}); deteksi mungkin gagal. Tambah lampu atau tunggu cahaya cukup.', error=True)
+                self.status('plant_scan', plant_id, f'Cahaya rendah (kecerahan {bright:.0f}/255) -- deteksi bisa gagal')
             info = json.loads((frame/'camera_info.json').read_text())
             stamp = Time(seconds=info['stamp']['sec'], nanoseconds=info['stamp']['nanosec'])
             transforms = dict(image_stamp=info['stamp'])

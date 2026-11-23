@@ -150,3 +150,13 @@ def test_final_approach_aborts_when_robot_moves_away_while_driving():
             mock.patch.object(m.time, 'time', side_effect=(i * 0.02 for i in __import__("itertools").count())):
         ok, msg = node.final_approach(0.6, 0.0, 0.0, 16.0)
     assert not ok and 'menjauh' in msg
+
+
+def test_frame_brightness_detects_dark_and_bright(tmp_path):
+    import numpy as np, cv2
+    d = tmp_path / 'f'; d.mkdir()
+    cv2.imwrite(str(d / 'rgb.png'), np.full((8, 8, 3), 30, np.uint8))
+    assert m.frame_brightness(d) < m.LOW_LIGHT_MEAN
+    cv2.imwrite(str(d / 'rgb.png'), np.full((8, 8, 3), 120, np.uint8))
+    assert m.frame_brightness(d) > m.LOW_LIGHT_MEAN
+    assert m.frame_brightness(tmp_path / 'tidak_ada') is None
