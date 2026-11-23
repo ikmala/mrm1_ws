@@ -47,7 +47,18 @@ r['wifi'] = sh("nmcli -t -f DEVICE,STATE dev | grep '^wl' | tr '\n' ' '")
 r['internet_ms'] = sh("ping -c 2 -W 2 1.1.1.1 2>/dev/null | tail -1 | cut -d'/' -f5")
 r['lidar_scan'] = sh('timeout 5 ros2 topic hz /scan 2>&1 | grep "average rate" | tail -1')
 r['odom'] = sh('timeout 5 ros2 topic hz /odom 2>&1 | grep "average rate" | tail -1')
-r['waktu_jetson'] = time.time()          # diambil PALING AKHIR supaya selisih jam tidak tercampur durasi pemeriksaan
+# Selisih jam Jetson-laptop DIKOMPENSASI RTT lewat fungsi ukur milik layanan sinkron jam (bukan membandingkan time.time() lewat SSH: latensi jaringan ikut terhitung dan angkanya palsu).
+try:
+    import runpy
+    _ts = runpy.run_path('/usr/local/bin/mrm1-timesync.py', run_name='preflight')
+    _best = None
+    for _ in range(3):
+        _o, _r, _h = _ts['fetch']()
+        if _o is not None and (_best is None or _r < _best[1]):
+            _best = (_o, _r, _h)
+    r['jam'] = dict(offset=_best[0], rtt=_best[1], host=_best[2]) if _best else None
+except Exception as exc:   # noqa: BLE001
+    r['jam'] = dict(error=str(exc)[:80])
 print(json.dumps(r))
 PY
 '''
@@ -70,7 +81,7 @@ def main():
     except ValueError:
         geo = {}
     local_md5 = hashlib.md5(open(MAP.replace('.yaml', '.pgm'), 'rb').read()).hexdigest()
-    skew = abs(time.time() - r['waktu_jetson'])
+    clock = r.get('jam')
     pubs = r['cmd_vel_publishers'].split()
     checks = []
 
@@ -91,7 +102,12 @@ def main():
     add('tidak ada sesi Nav2/relay tersisa', r['nav2_proses'] == '0', r['nav2_proses'] + ' proses', must=False)
     add('geofence disetujui operator', geo.get('reviewed') is True, 'reviewed=%s' % geo.get('reviewed'))
     add('geofence cocok dengan peta Jetson dan laptop', geo.get('map_md5') == r['geofence_md5_peta'] == local_md5, '%s / %s / %s' % (str(geo.get('map_md5'))[:6], r['geofence_md5_peta'][:6], local_md5[:6]))
-    add('jam Jetson dan laptop selisih < 2 s', skew < 2.0, '%.1f s' % skew, must=False)
+    # WAJIB: selisih jam > ~0,1 s membuat Nav2 laptop melaporkan 'Reached the goal' PALSU (2026-11-23: +0,6 s, robot tidak bergerak).
+    if clock and 'offset' in clock:
+        add('jam Jetson-laptop selisih < 0,1 s (kompensasi RTT)', abs(clock['offset']) < 0.1,
+            '%+.3f s (rtt %.0f ms, via %s)' % (clock['offset'], clock['rtt'] * 1000, clock['host']))
+    else:
+        add('jam Jetson-laptop selisih < 0,1 s (kompensasi RTT)', False, 'sinkron jam tidak bisa menjangkau laptop: %s' % ((clock or {}).get('error') or 'tidak ada jawaban'))
     add('WiFi Jetson tersambung', r['wifi'].count(':connected') >= 1, r['wifi'].strip(), must=False)
     camera_on = [n for n in ('mrm1-camera-zenoh', 'mrm1-camera-local') if r['svc_' + n] == 'active']
     add('kamera mati (tidak membebani CPU/link)', not camera_on, ('AKTIF: ' + ', '.join(camera_on)) if camera_on else 'mati', must=False)
