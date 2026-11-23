@@ -12,7 +12,7 @@ PENGAMAN (semua wajib):
     python3 -m mrm1_mobile ... (bukan modul): jalankan di Jetson dengan lingkungan ros_auto.sh
     python3 tools/robot_bench.py --dry-run
     python3 tools/robot_bench.py --run A,B,C,D --confirm-wheels-lifted
-Skenario: A nominal + STOP | B detak jantung hilang | C perintah Nav2 berhenti (HOLD) | D penerbit /cmd_vel liar muncul saat ACTIVE.
+Skenario: E putar di tempat +90 lalu -90 derajat (0,30 rad/s, loop tertutup dari yaw odometri) | A nominal + STOP | B detak jantung hilang | C perintah Nav2 berhenti (HOLD) | D penerbit /cmd_vel liar muncul saat ACTIVE.
 """
 import argparse
 import json
@@ -24,7 +24,12 @@ import threading
 import time
 
 SPEED = 0.10                    # m/s, DIKUNCI
-SCENARIOS = ('A', 'B', 'C', 'D')
+SCENARIOS = ('A', 'B', 'C', 'D', 'E')
+ROT_SPEED = 0.30                # rad/s, DIKUNCI (batas penjaga 0,8)
+ROT_TARGET_DEG = 90.0
+ROT_ABORT_DEG = 105.0           # putaran melebihi ini -> hentikan
+FLOOR_SCENARIOS = ('A', 'C', 'E')    # di lantai: B (detak hilang) dan D (penerbit liar) hanya dengan roda diangkat
+FLOOR_CAP_M = 0.5               # batas jarak odometri per uji di lantai; terlewati -> perintah gerak dihentikan
 
 
 def _import_ros():
@@ -48,6 +53,8 @@ class Bench:
         self.node.create_subscription(Twist, '/cmd_vel', self._motor, 10)
         self.node.create_subscription(Odometry, '/odom', self._odom, QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT, depth=5))
         self.state, self.motor, self.odom_xy, self.path = {}, (0.0, 0.0, 0.0), None, 0.0
+        self.floor, self.path0, self.capped = False, 0.0, False
+        self.yaw, self.yaw_prev, self.rot_mode, self.nav_ang = 0.0, None, False, 0.0
         self.session, self.counter, self.hb_on, self.nav_on = 'bench-%d' % int(time.time()), 0, False, False
         threading.Thread(target=rclpy.spin, args=(self.node,), daemon=True).start()
         threading.Thread(target=self._loop, daemon=True).start()
@@ -62,6 +69,12 @@ class Bench:
         self.motor = (m.linear.x, m.angular.z, time.monotonic())
 
     def _odom(self, m):
+        q = m.pose.pose.orientation
+        yaw_now = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        if self.yaw_prev is not None:
+            d = math.atan2(math.sin(yaw_now - self.yaw_prev), math.cos(yaw_now - self.yaw_prev))      # tanpa lompatan +-pi
+            self.yaw += d
+        self.yaw_prev = yaw_now
         xy = (m.pose.pose.position.x, m.pose.pose.position.y)
         if self.odom_xy is not None:
             self.path += math.hypot(xy[0] - self.odom_xy[0], xy[1] - self.odom_xy[1])
@@ -70,9 +83,13 @@ class Bench:
     def _loop(self):
         n = 0
         while True:
+            if self.floor and self.nav_on and self.path - self.path0 > FLOOR_CAP_M:
+                self.nav_on, self.capped = False, True            # batas jarak lantai tercapai: berhenti mengirim gerak
+                self.op(type='stop')
             if self.nav_on:
                 t = self.Twist()
-                t.linear.x = SPEED
+                t.linear.x = 0.0 if self.rot_mode else SPEED
+                t.angular.z = self.nav_ang if self.rot_mode else 0.0
                 self.p_nav.publish(t)
             if self.hb_on and n % 5 == 0:
                 self.counter += 1
@@ -82,6 +99,9 @@ class Bench:
 
     def op(self, **kw):
         self.p_op.publish(self.String(data=json.dumps(kw)))
+
+    def yaw_ref_deg(self):
+        return math.degrees(self.yaw - getattr(self, 'yaw_ref', 0.0))
 
     def gst(self):
         return self.state.get('state')
@@ -105,6 +125,7 @@ class Bench:
 
     def prepare(self):
         self.safe_stop()
+        self.path0, self.capped = self.path, False
         self.hb_on = True
         self.op(type='disarm')
         self.wait(2.0)
@@ -155,6 +176,47 @@ def scenario_a(b):
                   'v jelajah %.3f, STOP -> /cmd_vel nol dalam %.2f s, state %s' % (vmax, time.monotonic() - t0, b.gst()))
 
 
+def rotate_to(b, target_deg, label):
+    """Putar (loop tertutup) sampai yaw relatif = target_deg; kembalikan (yaw akhir deg, alasan henti)."""
+    sign = 1.0 if target_deg >= b.yaw_ref_deg() else -1.0
+    t0 = time.monotonic()
+    b.rot_mode, b.nav_ang, b.nav_on = True, sign * ROT_SPEED, True
+    reason = 'waktu habis'
+    while time.monotonic() - t0 < 20.0:
+        rel = b.yaw_ref_deg()
+        if abs(rel) > ROT_ABORT_DEG:
+            reason = 'ABORT putaran melebihi %.0f derajat' % ROT_ABORT_DEG
+            break
+        if b.gst() not in ('ACTIVE', 'ARMED', None) and time.monotonic() - t0 > 1.0:
+            reason = 'penjaga %s: %s' % (b.gst(), b.state.get('reason'))
+            break
+        if (target_deg - rel) * sign <= 3.0:                    # berhenti 3 derajat lebih awal (roda masih meluncur)
+            reason = 'target tercapai'
+            break
+        time.sleep(0.02)
+    b.nav_ang = 0.0                                               # tetap kirim perintah NOL (bukan diam) supaya penjaga tidak menganggap perintah Nav2 basi
+    b.wait(1.5)                                                   # biarkan meluncur berhenti
+    return b.yaw_ref_deg(), reason
+
+
+def scenario_e(b):
+    label = 'E putar di tempat +90 lalu kembali'
+    if not b.prepare():
+        return report(label, False, 'ARM gagal: %s' % b.state.get('reason'))
+    b.yaw_ref = b.yaw
+    p0 = b.path
+    first, why1 = rotate_to(b, ROT_TARGET_DEG, 'maju')
+    b.wait(1.0)
+    second, why2 = rotate_to(b, 0.0, 'kembali')
+    drift = b.path - p0
+    b.nav_on = False
+    b.rot_mode = False
+    b.safe_stop()
+    ok = why1 == 'target tercapai' and why2 == 'target tercapai' and abs(first - ROT_TARGET_DEG) <= 10 and abs(second) <= 10
+    return report(label, ok, 'putar +90: akhir %.1f derajat (%s); kembali: akhir %.1f derajat dari awal (%s); geser posisi odometri %.2f m'
+                  % (first, why1, second, why2, drift))
+
+
 def scenario_b(b):
     return fault_scenario(b, 'B detak jantung hilang', 'TRIPPED', 8.0, lambda: setattr(b, 'hb_on', False))
 
@@ -196,6 +258,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--dry-run', action='store_true', help='tidak pernah ARM dan tidak mengirim perintah gerak')
     ap.add_argument('--run', default='', help='skenario dipisah koma: %s' % ','.join(SCENARIOS))
+    ap.add_argument('--floor', action='store_true', help='uji di LANTAI: hanya skenario A,C; jarak dibatasi %.1f m' % FLOOR_CAP_M)
+    ap.add_argument('--confirm-floor-clear', action='store_true', help='WAJIB untuk --floor: ruang kosong >= 2 m di depan, orang di dekat robot, tombol stop fisik terjangkau')
     ap.add_argument('--confirm-wheels-lifted', action='store_true', help='WAJIB untuk --run: roda/track terangkat bebas, orang di dekat robot, tombol stop fisik terjangkau')
     args = ap.parse_args()
     if not args.dry_run and not args.run:
@@ -203,9 +267,15 @@ def main():
     chosen = [s for s in args.run.split(',') if s]
     if any(s not in SCENARIOS for s in chosen):
         ap.error('skenario tidak dikenal; pilih dari %s' % ','.join(SCENARIOS))
-    if chosen and not args.confirm_wheels_lifted:
+    if args.floor:
+        if any(s not in FLOOR_SCENARIOS for s in chosen):
+            ap.error('mode --floor hanya mengizinkan skenario %s' % ','.join(FLOOR_SCENARIOS))
+        if chosen and not args.confirm_floor_clear:
+            sys.exit('DITOLAK: --floor menggerakkan robot di lantai. Tambahkan --confirm-floor-clear HANYA bila ruang >= 2 m kosong, ada orang di robot, dan tombol stop fisik terjangkau.')
+    elif chosen and not args.confirm_wheels_lifted:
         sys.exit('DITOLAK: --run menggerakkan motor. Tambahkan --confirm-wheels-lifted HANYA bila roda terangkat, ada orang di dekat robot, dan tombol stop fisik terjangkau.')
     b = Bench()
+    b.floor = args.floor
     time.sleep(2.0)
     results = []
     try:
@@ -213,7 +283,7 @@ def main():
             results.append(dry_run(b))
         for s in chosen:
             print('--- skenario %s ---' % s, flush=True)
-            results.append({'A': scenario_a, 'B': scenario_b, 'C': scenario_c, 'D': scenario_d}[s](b))
+            results.append({'A': scenario_a, 'B': scenario_b, 'C': scenario_c, 'D': scenario_d, 'E': scenario_e}[s](b))
     finally:
         b.safe_stop()
         b.hb_on = False

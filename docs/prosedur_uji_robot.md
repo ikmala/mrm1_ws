@@ -44,3 +44,11 @@ D TRIPPED <= 4 s (alasan "penerbit /cmd_vel = 2").  Setiap skenario berakhir den
 ## Hentikan segera dan kembalikan ke keadaan aman
 `STOP` di aplikasi; `curl -X POST http://100.124.25.87:9091/api/nav/stop`; di Jetson `sudo systemctl restart mrm1-nav-guard` (kembali DISARMED).
 Pulihkan penjaga layanan bila instans uji masih berjalan (langkah 4 di atas).
+
+
+## Uji di lantai (mode `--floor`, hasil 2026-11-23)
+`python3 robot_bench.py --floor --run A,C,E --confirm-floor-clear` (hanya A, C, E; B dan D hanya dengan roda diangkat).  Syarat: ruang kosong >= 2 m, orang di robot, tombol stop fisik terjangkau.
+Pengaman alat: lurus 0,10 m/s dan STOP otomatis bila odometri > 0,5 m; putar 0,30 rad/s, ABORT bila putaran > 105 derajat, batas 20 s per arah.
+Hasil: A STOP -> nol 0,30 s; C HOLD 0,54 s; E putar +90 -> 88,0 derajat, kembali -> 2,0 derajat dari awal, geser posisi 0,07 m (odometri roda, bukan kebenaran dasar).
+Catatan: tetap kirim perintah NOL (bukan diam) di jeda antar gerakan, kalau tidak penjaga HOLD "perintah Nav2 basi".
+Mematikan penjaga uji: pakai PID dari proses penjaga sendiri (`setsid nohup <biner> & GP=$!`; `kill -INT $GP`), BUKAN `pkill -f` atau `pgrep -f` (pola cocok dengan shell sendiri).
