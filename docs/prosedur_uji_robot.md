@@ -59,3 +59,9 @@ Perintah 0,10 m/s, odometri 0,803 m (batas waktu 30 s), jarak sebenarnya (metera
 ### Uji bangku penuh di GREENHOUSE, roda diangkat (2026-11-23 12:2x), kecepatan 0,10 m/s, penjaga uji require_amcl=false
 A STOP -> /cmd_vel nol 0,30 s | B detak hilang -> TRIPPED 4,55 s (nol 4,59 s; kriteria ~5 s dengan skala 0,5 setelah 2 s) | C HOLD 0,56 s | D penerbit liar -> TRIPPED 1,16 s ("penerbit /cmd_vel = 2 (harus 1)"): 4/4 lulus.
 Jaringan di greenhouse: kedua adaptor WiFi Jetson otomatis ke TelU-Guest, internet normal, Tailscale langsung (~4 ms).  Preflight kadang NO-GO sesaat (penemuan DDS lambat via ssh; ulangi).
+
+### Jaringan greenhouse: TelU-Guest buruk, tethering USB HP baik (2026-11-23)
+Pengukuran: Jetson -> internet lewat WiFi kampus (2.4 GHz, 20 AP berebut kanal 1/6/11; 5 GHz lemah 17-40%): rata-rata 979 ms, maks 2,6 s, loss 3-37%, putus total >90 s; laptop -> Jetson sempat 100% hilang.
+Lewat tethering USB HP (Telkomsel, antarmuka usb2, 10.60.60.201): Jetson -> internet 0% loss, 47-86 ms; laptop -> Jetson (Tailscale relay "sin") 0% loss dari 60 ping, rata-rata 78 ms, maks 181 ms; endpoint aplikasi 0,14-0,28 s.
+Konfigurasi: profil NM "Wired connection 2" `ipv4.route-metric 50` (permanen) -> HP jadi rute utama; WiFi kampus (metrik 100/600) tetap cadangan.  Kembali ke WiFi saja: `nmcli con mod "Wired connection 2" ipv4.route-metric -1` lalu `nmcli con up "Wired connection 2"`.
+Catatan: firewall MRM1-CAMPUS hanya menutup `wl+`, TIDAK mencakup usb2 (jaringan operator di belakang NAT; risiko rendah, belum ditutup).  Kuota: telemetri ~1-1,6 Mbit/s (~450-700 MB/jam).  kernel Jetson tidak punya fq_codel/cake/tbf (bufferbloat tidak bisa diatasi lewat qdisc).
