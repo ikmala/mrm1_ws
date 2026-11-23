@@ -153,7 +153,7 @@ class Zed2iRgbdPublisher(Node):
         self.declare_parameter('stream_enabled', True)
         # LAN laptop dan Tailscale laptop; laptop listen di port 7447.
         self.declare_parameter(
-            'zenoh_connect', ['tcp/192.168.198.190:7447', 'tcp/100.65.166.116:7447'])
+            'zenoh_connect', ['tcp/127.0.0.1:7447'])
         self.declare_parameter('zenoh_key', 'mrm1/camera/rgbd')
         self.declare_parameter('stream_fps', 2.0)
         # RGB dikirim JPEG resolusi penuh (HD2K = 2208x1242, ~0,5 MB/frame);

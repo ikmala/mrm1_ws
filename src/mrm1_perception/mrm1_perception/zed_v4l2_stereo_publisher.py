@@ -104,7 +104,7 @@ class ZedV4l2StereoPublisher(Node):
         self.declare_parameter('publish_laptop_dds', False)
         self.declare_parameter('stream_enabled', True)
         self.declare_parameter(
-            'zenoh_connect', ['tcp/192.168.198.190:7447', 'tcp/100.65.166.116:7447'])
+            'zenoh_connect', ['tcp/127.0.0.1:7447'])
         self.declare_parameter('zenoh_key', 'mrm1/camera/rgbd')
         self.declare_parameter('stream_fps', 2.0)
         self.declare_parameter('stream_downsample', 1)
