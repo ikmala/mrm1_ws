@@ -235,6 +235,9 @@ class MissionEngine:
     def _drive(self, goal, tol_m, tol_rad):
         ok, detail = self.nav.send_goal(*goal)
         if not ok:
+            interrupted = self._check_interrupt()                                    # penjaga baru saja lepas ARM? jeda, bukan lewati stasiun
+            if interrupted:
+                return interrupted, ''
             return 'rejected', detail
         t0 = self.clock()
         ref_pose, ref_t = self.nav.pose(), t0

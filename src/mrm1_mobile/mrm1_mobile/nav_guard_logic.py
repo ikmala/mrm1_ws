@@ -271,7 +271,7 @@ class NavGuardLogic:
         return {'state': self.state, 'reason': self.reason, 'heartbeat_age_s': age(self._hb_at), 'scan_age_s': age(self._scan_at),
                 'odom_age_s': age(self._odom_at), 'nav_cmd_age_s': age(self._cmd_at),
                 'scan_min_m': {k: (None if v == math.inf else round(v, 2)) for k, v in self._scan.items()},
-                'amcl': None if self._amcl is None else {'x': round(self._amcl[0], 2), 'y': round(self._amcl[1], 2),
+                'amcl': None if self._amcl is None else {'x': round(self._amcl[0], 3), 'y': round(self._amcl[1], 3), 'yaw_deg': round(self._amcl[2], 1),
                                                          'sd_xy_m': round(self._amcl[3], 2), 'sd_yaw_deg': round(self._amcl[4], 1)},
                 'cmd_vel_publishers': self._publishers, 'manual': self._manual}
 

@@ -442,3 +442,10 @@ def test_require_amcl_true_still_refuses_without_amcl():
     rig.g.note_scan(2.0, 2.0, 1.0, 1.0)
     rig.g.note_odom(0.0, 0.0)
     assert not rig.g.arm()[0]
+
+
+def test_snapshot_amcl_carries_yaw_for_the_mission_engine():
+    g = Rig().g
+    g.note_amcl(1.23456, -2.34567, 90.0, 0.05, 3.0)
+    amcl = g.snapshot()['amcl']
+    assert amcl['yaw_deg'] == 90.0 and amcl['x'] == 1.235 and amcl['y'] == -2.346

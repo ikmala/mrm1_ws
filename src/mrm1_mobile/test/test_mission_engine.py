@@ -279,3 +279,14 @@ def test_incomplete_station_coordinates_are_skipped(tmp_path):
     world, store, engine = make(tmp_path, stops=[dict(plant='P-01', station='depan', x=None, y=0.0, yaw=0.0)], home=None)
     assert engine.start()[0]
     assert engine.m['stops'][0]['status'] == me.SKIPPED and world.sent == []
+
+
+def test_goal_refused_because_guard_dropped_pauses_instead_of_skipping(tmp_path):
+    world, store, engine = make(tmp_path, stops=STOPS[:1], home=None)
+
+    def refuse_and_drop(x, y, yaw):
+        world.guard = 'DISARMED'
+        return 'Penjaga harus ARMED/ACTIVE untuk mengirim goal'
+    world.reject = refuse_and_drop
+    ok, _ = engine.start()
+    assert not ok and engine.m['state'] == me.PAUSED and engine.m['stops'][0]['status'] != me.SKIPPED
