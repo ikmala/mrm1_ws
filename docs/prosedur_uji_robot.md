@@ -65,3 +65,11 @@ Pengukuran: Jetson -> internet lewat WiFi kampus (2.4 GHz, 20 AP berebut kanal 1
 Lewat tethering USB HP (Telkomsel, antarmuka usb2, 10.60.60.201): Jetson -> internet 0% loss, 47-86 ms; laptop -> Jetson (Tailscale relay "sin") 0% loss dari 60 ping, rata-rata 78 ms, maks 181 ms; endpoint aplikasi 0,14-0,28 s.
 Konfigurasi: profil NM "Wired connection 2" `ipv4.route-metric 50` (permanen) -> HP jadi rute utama; WiFi kampus (metrik 100/600) tetap cadangan.  Kembali ke WiFi saja: `nmcli con mod "Wired connection 2" ipv4.route-metric -1` lalu `nmcli con up "Wired connection 2"`.
 Catatan: firewall MRM1-CAMPUS hanya menutup `wl+`, TIDAK mencakup usb2 (jaringan operator di belakang NAT; risiko rendah, belum ditutup).  Kuota: telemetri ~1-1,6 Mbit/s (~450-700 MB/jam).  kernel Jetson tidak punya fq_codel/cake/tbf (bufferbloat tidak bisa diatasi lewat qdisc).
+
+### Uji pose awal pada DATA NYATA, greenhouse, roda diangkat, tanpa gerak (2026-11-23 ~14:00)
+Pose acuan = pose awal sesi Nav2 terakhir (0,0885; -0,4103; yaw -1,309); (0,0) ternyata 0,04 m dari dinding sehingga BUKAN titik awal.  `tools/refine_matrix_real.py`.
+Usulan lidar (acuan): (0,0785; -0,5003; yaw -73,5 derajat) = 9 cm dan 1,5 derajat dari tebakan; skor 0,92, inlier 0,97, ambiguitas 0,22-0,54, verdict ok.
+Tebakan awal digeser (+0,3 m; -0,3 m & +20 derajat; +0,4 m & -0,3 m & -25 derajat): SEMUA konvergen ke jawaban sama (selisih <= 1 cm, 0,0 derajat), skor 0,91-0,92.
+Tebakan yaw SALAH (180 dan +90 derajat): ditolak/cocok-buruk (skor 0,42-0,44, inlier 0,39-0,45, ambiguitas 0,95-0,98) -> pemisahan jelas dari yang benar (0,91) pada gerbang 0,85.
+Dua kasus salah-posisi (di dalam dinding / di luar peta) ditolak oleh pra-validasi, BUKAN oleh gerbang skor (belum menguji gerbang di posisi salah-tapi-bebas).
+Batas: SATU lokasi; konsistensi != akurasi (belum ada ukuran meteran sebagai kebenaran dasar); lingkungan statis saat uji.
