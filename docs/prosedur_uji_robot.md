@@ -52,3 +52,6 @@ Pengaman alat: lurus 0,10 m/s dan STOP otomatis bila odometri > 0,5 m; putar 0,3
 Hasil: A STOP -> nol 0,30 s; C HOLD 0,54 s; E putar +90 -> 88,0 derajat, kembali -> 2,0 derajat dari awal, geser posisi 0,07 m (odometri roda, bukan kebenaran dasar).
 Catatan: tetap kirim perintah NOL (bukan diam) di jeda antar gerakan, kalau tidak penjaga HOLD "perintah Nav2 basi".
 Mematikan penjaga uji: pakai PID dari proses penjaga sendiri (`setsid nohup <biner> & GP=$!`; `kill -INT $GP`), BUKAN `pkill -f` atau `pgrep -f` (pola cocok dengan shell sendiri).
+
+### Uji lurus 2026-11-23 (skenario F)
+Perintah 0,10 m/s, odometri 0,803 m (batas waktu 30 s), jarak sebenarnya (meteran) **0,85 m** -> odometri roda membaca ~5,5% terlalu pendek (SATU sampel; ulangi >= 3 kali sebelum dipakai mengoreksi).  Gerak mulus.  Rata-rata 0,027 m/s jauh di bawah perintah 0,10 m/s dan belum dijelaskan (dugaan deadband motor di lantai); F kini merekam telemetri per detik untuk menjelaskannya.

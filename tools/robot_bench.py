@@ -24,11 +24,13 @@ import threading
 import time
 
 SPEED = 0.10                    # m/s, DIKUNCI
-SCENARIOS = ('A', 'B', 'C', 'D', 'E')
+SCENARIOS = ('A', 'B', 'C', 'D', 'E', 'F')
+STRAIGHT_TARGET_M = 1.0         # skenario F: maju sampai odometri mencapai jarak ini (kecepatan tetap SPEED)
+STRAIGHT_CAP_M = 1.2            # batas keras skenario F
 ROT_SPEED = 0.30                # rad/s, DIKUNCI (batas penjaga 0,8)
 ROT_TARGET_DEG = 90.0
 ROT_ABORT_DEG = 105.0           # putaran melebihi ini -> hentikan
-FLOOR_SCENARIOS = ('A', 'C', 'E')    # di lantai: B (detak hilang) dan D (penerbit liar) hanya dengan roda diangkat
+FLOOR_SCENARIOS = ('A', 'C', 'E', 'F')    # di lantai: B (detak hilang) dan D (penerbit liar) hanya dengan roda diangkat
 FLOOR_CAP_M = 0.5               # batas jarak odometri per uji di lantai; terlewati -> perintah gerak dihentikan
 
 
@@ -53,7 +55,7 @@ class Bench:
         self.node.create_subscription(Twist, '/cmd_vel', self._motor, 10)
         self.node.create_subscription(Odometry, '/odom', self._odom, QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT, depth=5))
         self.state, self.motor, self.odom_xy, self.path = {}, (0.0, 0.0, 0.0), None, 0.0
-        self.floor, self.path0, self.capped = False, 0.0, False
+        self.floor, self.path0, self.capped, self.cap_m = False, 0.0, False, FLOOR_CAP_M
         self.yaw, self.yaw_prev, self.rot_mode, self.nav_ang = 0.0, None, False, 0.0
         self.session, self.counter, self.hb_on, self.nav_on = 'bench-%d' % int(time.time()), 0, False, False
         threading.Thread(target=rclpy.spin, args=(self.node,), daemon=True).start()
@@ -83,7 +85,7 @@ class Bench:
     def _loop(self):
         n = 0
         while True:
-            if self.floor and self.nav_on and self.path - self.path0 > FLOOR_CAP_M:
+            if self.floor and self.nav_on and self.path - self.path0 > self.cap_m:
                 self.nav_on, self.capped = False, True            # batas jarak lantai tercapai: berhenti mengirim gerak
                 self.op(type='stop')
             if self.nav_on:
@@ -217,6 +219,46 @@ def scenario_e(b):
                   % (first, why1, second, why2, drift))
 
 
+def scenario_f(b):
+    label = 'F maju lurus %.1f m' % STRAIGHT_TARGET_M
+    b.cap_m = STRAIGHT_CAP_M
+    if not b.prepare():
+        return report(label, False, 'ARM gagal: %s' % b.state.get('reason'))
+    start_xy, p0, t0 = b.odom_xy, b.path, time.monotonic()
+    b.rot_mode, b.nav_on = False, True
+    why = 'waktu habis'
+    samples, last_s = [], 0.0
+    while time.monotonic() - t0 < 30.0:
+        if time.monotonic() - t0 - last_s >= 1.0:
+            last_s = time.monotonic() - t0
+            samples.append('t=%.0f s: jalur %.2f m, perintah %.3f, keluaran %.3f, motor %.3f, depan %s m' % (
+                last_s, b.path - p0, b.state.get('in_linear', float('nan')) if isinstance(b.state.get('in_linear'), (int, float)) else float('nan'),
+                b.state.get('out_linear', float('nan')), b.motor_lin(), (b.state.get('scan_min_m') or {}).get('front')))
+        if b.capped:
+            why = 'ABORT batas %.1f m' % STRAIGHT_CAP_M
+            break
+        if b.gst() not in ('ACTIVE', 'ARMED', None) and time.monotonic() - t0 > 1.0:
+            why = 'penjaga %s: %s' % (b.gst(), b.state.get('reason'))
+            break
+        if b.path - p0 >= STRAIGHT_TARGET_M - 0.03:               # 3 cm lebih awal: roda masih meluncur
+            why = 'target tercapai'
+            break
+        time.sleep(0.02)
+    b.nav_ang = 0.0
+    b.rot_mode = True                                              # kirim perintah NOL (bukan diam) selama meluncur berhenti
+    b.wait(2.5)
+    b.nav_on = False
+    b.rot_mode = False
+    end_xy = b.odom_xy
+    path = b.path - p0
+    straight = math.hypot(end_xy[0] - start_xy[0], end_xy[1] - start_xy[1])
+    b.safe_stop()
+    b.cap_m = FLOOR_CAP_M
+    for line in samples[:: max(1, len(samples) // 12)]:
+        print('   ', line, flush=True)
+    return report(label, why == 'target tercapai', 'odometri: lintasan %.3f m, jarak lurus %.3f m (%s); UKUR dengan meteran lalu bandingkan' % (path, straight, why))
+
+
 def scenario_b(b):
     return fault_scenario(b, 'B detak jantung hilang', 'TRIPPED', 8.0, lambda: setattr(b, 'hb_on', False))
 
@@ -283,7 +325,7 @@ def main():
             results.append(dry_run(b))
         for s in chosen:
             print('--- skenario %s ---' % s, flush=True)
-            results.append({'A': scenario_a, 'B': scenario_b, 'C': scenario_c, 'D': scenario_d, 'E': scenario_e}[s](b))
+            results.append({'A': scenario_a, 'B': scenario_b, 'C': scenario_c, 'D': scenario_d, 'E': scenario_e, 'F': scenario_f}[s](b))
     finally:
         b.safe_stop()
         b.hb_on = False
