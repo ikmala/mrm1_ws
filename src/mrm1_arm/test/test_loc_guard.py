@@ -104,3 +104,49 @@ def test_rotate_in_place_aborts_if_robot_drifts():
     with mock.patch.object(m, '_post', return_value={'success': True}), mock.patch.object(m.time, 'sleep'):
         ok, msg = node.rotate_to(0.0, 16.0)
     assert not ok and 'bergeser' in msg
+
+
+class _Sim:
+    """Robot tiruan: tiap perintah cmd_vel memajukan keadaan 0,1 detik (respon 50%)."""
+    def __init__(self, x, y, yaw, lin_sign=1.0):
+        self.x, self.y, self.yaw, self.lin_sign = x, y, yaw, lin_sign
+        self.sent = []
+    def post(self, url, body, timeout=3.0):
+        self.sent.append((url, body))
+        if url.endswith('/api/cmd_vel'):
+            v, w = body['linear'] * 0.5 * self.lin_sign, body['angular'] * 0.5
+            self.yaw += w * 0.1
+            self.x += v * 0.1 * __import__('math').cos(self.yaw)
+            self.y += v * 0.1 * __import__('math').sin(self.yaw)
+        return {'success': True}
+    def pose(self):
+        return (self.x, self.y, self.yaw)
+
+
+def _sim_node(sim):
+    node = _rot_node([(0, 0, 0)], goal_tol_xy=0.27, rotate_timeout_s=60.0)
+    node.pose = sim.pose
+    return node
+
+
+def test_final_approach_faces_drives_straight_then_rotates():
+    sim = _Sim(0.0, 0.0, -1.57)
+    node = _sim_node(sim)
+    with mock.patch.object(m, '_post', side_effect=sim.post), mock.patch.object(m.time, 'sleep'), \
+            mock.patch.object(m.time, 'time', side_effect=(i * 0.02 for i in __import__("itertools").count())):
+        ok, msg = node.final_approach(0.5, 0.0, 0.0, 16.0, generation=5)
+    assert ok, msg
+    cmds = [b for u, b in sim.sent if u.endswith('/api/cmd_vel')]
+    assert any(c['linear'] > 0 for c in cmds)
+    assert cmds[-1] == {'linear': 0.0, 'angular': 0.0}
+    assert any(u.endswith('/api/nav2/cancel-goal') for u, _ in sim.sent)
+    assert abs(sim.yaw) < 0.3 and abs(sim.x - 0.5) < 0.3
+
+
+def test_final_approach_aborts_when_robot_moves_away_while_driving():
+    sim = _Sim(0.0, 0.0, 0.0, lin_sign=-1.0)       # motor terbalik: maju malah mundur
+    node = _sim_node(sim)
+    with mock.patch.object(m, '_post', side_effect=sim.post), mock.patch.object(m.time, 'sleep'), \
+            mock.patch.object(m.time, 'time', side_effect=(i * 0.02 for i in __import__("itertools").count())):
+        ok, msg = node.final_approach(0.6, 0.0, 0.0, 16.0)
+    assert not ok and 'menjauh' in msg
