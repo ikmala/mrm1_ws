@@ -44,6 +44,8 @@ import rclpy
 from rclpy.duration import Duration
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
+from sensor_msgs.msg import CameraInfo
 from rclpy.time import Time
 from std_srvs.srv import Trigger
 from rosidl_runtime_py.convert import message_to_ordereddict
@@ -96,6 +98,11 @@ class ArmPlantMission(Node):
         p('plan', '')                     # JSON [{plant, station: depan|seberang}, ...] (teks); kosong = semua depan sesuai 'plants'
         p('plan_file', '')                # atau berkas JSON berisi daftar yang sama (dipakai dashboard)
         p('route_only', False)            # true: uji rute saja (jalan antar polybag, tanpa scan/tancap)
+        p('loc_stale_s', 2.0)             # umur maksimum map->odom (AMCL); lebih tua = lokalisasi macet -> goal dibatalkan, misi tidak berputar
+        p('loc_stale_grace_s', 3.0)       # toleransi macet sesaat saat navigasi
+        p('camera_duty', True)            # true: kamera MATI saat navigasi, HIDUP hanya untuk scan/tancap (hemat CPU Jetson)
+        p('gateway_url', 'http://127.0.0.1:9091')
+        p('camera_wait_s', 60.0)          # tunggu frame pertama setelah kamera dinyalakan
         p('return_home', True)            # setelah semua tanaman: kembali ke pose awal misi (frame map)
         p('semantic_partial_ok', True)    # true: tanaman yang tak terdeteksi di semantic map tidak menggagalkan misi
         p('sensor_required', False)       # false: sensor opsional (penancapan tanpa data tetap dianggap berhasil)
@@ -107,6 +114,9 @@ class ArmPlantMission(Node):
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.soil_params = self.create_client(SetParameters, '/soil_target/set_parameters')
         self.scan = self.create_client(Trigger, '/arm/scan_soil')
+        self.info_count = 0
+        self.create_subscription(CameraInfo, '/semantic_transport/camera_info', self._on_info,
+                                 QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST, depth=1))
         self.insert = self.create_client(Trigger, '/arm/insert_soil')
         registry = json.loads(Path(self.get_parameter('registry').value).expanduser().read_text())
         self.registry = {pl['id']: pl for pl in registry['plants']}
@@ -170,6 +180,54 @@ class ArmPlantMission(Node):
         else:
             self.get_logger().info(text)
 
+    def _on_info(self, _msg):
+        self.info_count += 1
+
+    def camera_power(self, on):
+        """Giliran kamera: mati saat navigasi, hidup saat scan.  Tidak melakukan apa pun bila camera_duty=false."""
+        if not bool(self.get_parameter('camera_duty').value):
+            return True
+        base = str(self.get_parameter('gateway_url').value).rstrip('/')
+        before = self.info_count
+        reply = _post(f'{base}/api/service/{"start_camera" if on else "stop_camera"}', {}, timeout=20.0)
+        message = str(reply.get('message', ''))
+        if not reply.get('success') and 'sudah aktif' not in message and 'tidak sedang aktif' not in message:
+            self.log(f'Kamera {"dinyalakan" if on else "dimatikan"} gagal: {message}', error=True)
+            return not on                                   # gagal mematikan tidak fatal; gagal menyalakan: scan akan gagal sendiri
+        if not on:
+            self.log('Kamera dimatikan selama navigasi.')
+            return True
+        self.status('camera', self.current_pid, 'Menyalakan kamera untuk scan')
+        deadline = time.time() + float(self.get_parameter('camera_wait_s').value)
+        while time.time() < deadline:
+            if self.info_count >= before + 2:
+                self.log('Kamera hidup; frame mengalir.')
+                return True
+            time.sleep(0.5)
+        self.log('Kamera dinyalakan tetapi frame belum terlihat; scan tetap dicoba.', error=True)
+        return False
+
+    def loc_age(self):
+        """Umur transformasi map->odom terbaru (detik); None bila tidak ada.  Stempel AMCL bisa di masa depan (negatif = segar)."""
+        try:
+            t = self.tf_buffer.lookup_transform(self.frame, 'odom', Time(), timeout=Duration(seconds=0.5))
+        except TransformException:
+            return None
+        stamp = t.header.stamp.sec + t.header.stamp.nanosec * 1e-9
+        return self.get_clock().now().nanoseconds * 1e-9 - stamp
+
+    def loc_fresh(self, wait_s=0.0):
+        """True bila lokalisasi segar; menunggu paling lama wait_s detik agar pulih."""
+        limit = float(self.get_parameter('loc_stale_s').value)
+        end = time.time() + wait_s
+        while True:
+            age = self.loc_age()
+            if age is not None and age <= limit:
+                return True
+            if time.time() >= end:
+                return False
+            time.sleep(0.3)
+
     def pose(self):
         try:
             t = self.tf_buffer.lookup_transform(self.frame, 'base_footprint', Time(),
@@ -206,6 +264,10 @@ class ArmPlantMission(Node):
     def navigate(self, goal, via=False):
         """via=True: titik jalur antara (toleransi xy lebih longgar, arah akhir diabaikan)."""
         gx, gy, gyaw = goal
+        if not self.loc_fresh(wait_s=8.0):
+            age = self.loc_age()
+            return False, ('Lokalisasi macet: map->odom ' + ('tidak ada' if age is None else f'berumur {age:.0f} detik') +
+                           '; goal tidak dikirim. Periksa AMCL/lidar/odometri lalu coba lagi.')
         res = _post(self.get_parameter('gateway').value + '/api/nav2/goal', {'x': gx, 'y': gy, 'yaw': gyaw},
                     timeout=40.0)
         if not res.get('success'):
@@ -220,7 +282,18 @@ class ArmPlantMission(Node):
         deadline = time.time() + self.get_parameter('nav_timeout_s').value
         settled_since = None
         inconsistent_since = None
+        stale_since = None
         while time.time() < deadline:
+            if self.loc_fresh():
+                stale_since = None
+            else:
+                stale_since = stale_since or time.time()
+                if time.time() - stale_since > float(self.get_parameter('loc_stale_grace_s').value):
+                    if generation is not None:
+                        _post(self.get_parameter('gateway').value + '/api/nav2/cancel-goal', {'generation': generation})
+                    age = self.loc_age()
+                    return False, ('Lokalisasi macet di tengah navigasi: map->odom ' + ('hilang' if age is None else f'berumur {age:.0f} detik') +
+                                   '; goal dibatalkan agar robot tidak berputar/menabrak.')
             if via:
                 # Titik jalur: cukup mendekat (<= tol_xy). Jangan menunggu Nav2 'succeeded' -- Nav2 masih
                 # mencoba memutar ke arah akhir dan bisa macet di titik ini.
@@ -465,6 +538,7 @@ class ArmPlantMission(Node):
         self.current_pid = pid
         goal = self.approach_goal(plant, station)
         self.log(f'=== {pid} [{station}]: ke {station} polybag ({goal[0]:.2f}, {goal[1]:.2f}, {math.degrees(goal[2]):.0f} deg)')
+        self.camera_power(False)
         self.status('navigating', pid, 'Menuju depan polybag', dry_run=dry)
         # Jalur buatan operator: titik antara yang dilewati berurutan sebelum tujuan akhir.
         ok_nav, msg_nav = True, ''
@@ -492,6 +566,8 @@ class ArmPlantMission(Node):
         if ok_nav and route_only:
             self.status('navigating', pid, 'Tiba di polybag (uji rute)', dry_run=True)
             time.sleep(2.0)                              # jeda singkat agar kedatangan terlihat
+        if ok_nav and not route_only:
+            self.camera_power(True)
         if ok_nav and station == 'seberang' and not route_only:
             # Stasiun seberang: hanya memindai (tiga tilt); tanpa target tanah dan penancapan.
             self.status('camera', pid, 'Mengatur tilt kamera (stasiun seberang)')
@@ -583,6 +659,7 @@ class ArmPlantMission(Node):
                 self.status('plant_done', pid, 'Stasiun selesai' if station == 'seberang' else 'Tanaman selesai', completed=stop_no, total=len(stops), skipped=skipped)
         if bool(self.get_parameter('return_home').value) and start_pose is not None:
             self.status('returning', message='Kembali ke titik awal', completed=len(done_ids) + len(skipped), total=len(ids), skipped=skipped)
+            self.camera_power(False)
             ok_home, msg_home = self.navigate(start_pose)
             self.log(f'Kembali ke titik awal ({start_pose[0]:.2f}, {start_pose[1]:.2f}): {msg_home}', error=not ok_home)
         elif bool(self.get_parameter('return_home').value):

@@ -1,0 +1,50 @@
+"""Pengaman lokalisasi usang (map->odom) pada navigate() worker misi."""
+import types
+from unittest import mock
+
+import rclpy
+from tf2_ros import TransformException
+
+from mrm1_arm import arm_plant_mission as m
+
+
+class _Clock:
+    def __init__(self, now): self.now_s = now
+    def now(self): return types.SimpleNamespace(nanoseconds=int(self.now_s * 1e9))
+
+
+class _Buf:
+    def __init__(self, stamp): self.stamp = stamp
+    def lookup_transform(self, *a, **k):
+        if self.stamp is None: raise TransformException('none')
+        sec = int(self.stamp)
+        return types.SimpleNamespace(header=types.SimpleNamespace(stamp=types.SimpleNamespace(sec=sec, nanosec=int((self.stamp - sec) * 1e9))))
+
+
+def make(stamp, now=1000.0, limit=2.0):
+    node = object.__new__(m.ArmPlantMission)
+    node.frame = 'map'
+    node.tf_buffer = _Buf(stamp)
+    node.get_clock = lambda: _Clock(now)
+    params = {'loc_stale_s': limit, 'loc_stale_grace_s': 3.0, 'gateway': 'http://x', 'integrated': True, 'goal_tol_xy': .17, 'goal_tol_yaw_deg': 16.0, 'nav_timeout_s': 30.0}
+    node.get_parameter = lambda k: types.SimpleNamespace(value=params[k])
+    return node
+
+
+def test_fresh_and_future_stamps_are_ok():
+    assert make(999.5).loc_fresh()
+    assert make(1001.0).loc_fresh()          # stempel AMCL di masa depan = segar
+
+
+def test_old_or_missing_is_stale():
+    assert not make(400.0).loc_fresh()
+    assert not make(None).loc_fresh()
+    assert make(None).loc_age() is None
+
+
+def test_navigate_refuses_goal_when_localization_stale():
+    node = make(400.0)
+    with mock.patch.object(m, '_post') as post, mock.patch.object(m.time, 'sleep'), mock.patch.object(m.time, 'time', side_effect=[0.0, 0.0, 9.0, 9.0, 9.0, 9.0]):
+        ok, msg = node.navigate((0, 0, 0))
+    assert not ok and 'Lokalisasi macet' in msg
+    post.assert_not_called()                  # goal TIDAK dikirim
