@@ -73,3 +73,10 @@ Tebakan awal digeser (+0,3 m; -0,3 m & +20 derajat; +0,4 m & -0,3 m & -25 deraja
 Tebakan yaw SALAH (180 dan +90 derajat): ditolak/cocok-buruk (skor 0,42-0,44, inlier 0,39-0,45, ambiguitas 0,95-0,98) -> pemisahan jelas dari yang benar (0,91) pada gerbang 0,85.
 Dua kasus salah-posisi (di dalam dinding / di luar peta) ditolak oleh pra-validasi, BUKAN oleh gerbang skor (belum menguji gerbang di posisi salah-tapi-bebas).
 Batas: SATU lokasi; konsistensi != akurasi (belum ada ukuran meteran sebagai kebenaran dasar); lingkungan statis saat uji.
+
+### Misi Terpadu GHB-R2-01, robot di lantai, 2026-11-23 13:53: Nav2 "succeeded" PALSU, robot tidak bergerak
+Gejala: halaman Misi: "Nav2 mengaku selesai tetapi pose belum sesuai (selisih 128 cm), scan dibatalkan"; odometri Jetson tetap (0,0), /cmd_vel = 0.  Pemeriksaan pose pascanavigasi MENCEGAH scan di tempat yang salah (pengaman bekerja).
+Log Nav2 laptop: "Begin navigating ... to (-0.09,-1.66)" -> dalam 30 ms "tf_help: Transform data too old when converting from map to odom" -> "Reached the goal!" -> "Goal succeeded".
+Penyebab (terukur): jam Jetson TERTINGGAL +0,596 s dari laptop.  `mrm1-timesync.py` hanya menanyai 192.168.198.190 (LAN kabel); laptop di WiFi -> "No route to host" -> jam Jetson tanpa RTC dibiarkan melenceng.  Ambang koreksi lama (`rtt<=30 ms ? 20 ms : 1,5 s`) juga tidak akan memperbaiki selisih 0,6 s pada rtt 37 ms.
+Perbaikan: HOSTS = [LAN, 100.65.166.116 (Tailscale laptop)]; ambang = min(1,5 s, max(20 ms, rtt)).  Jam Jetson kini +0,007 s.  Skrip tersalin di tools/mrm1-timesync.jetson.py (aslinya /usr/local/bin/mrm1-timesync.py; cadangan ~mrm1/backups/mrm1-timesync.py.pre-hosts-20261123b).  "Transform data too old" dan "Reached the goal" kini nol di log; BELUM diuji ulang dengan goal.
+Sisa risiko: scan tiba terlambat rata-rata 0,49 s (maks 2,4 s) lewat WiFi; "Message Filter dropping ... earlier than all data in the transform cache" masih ~20/menit (sudah ~10/menit sebelum misi).  Nav2 laptop = jalur lama (tanpa penjaga); bila TF basi, Nav2 bisa melaporkan sukses palsu: pemeriksaan pose di halaman Misi adalah satu-satunya pengaman.
