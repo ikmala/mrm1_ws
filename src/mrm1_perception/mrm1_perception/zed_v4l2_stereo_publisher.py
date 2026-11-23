@@ -50,6 +50,14 @@ sys.path = [p for p in sys.path if p != _USER_SITE]
 
 import cv2  # noqa: E402  (harus sesudah pembersihan sys.path di atas)
 import numpy as np  # noqa: E402
+# The OpenCV/NumPy ABI workaround above removes ~/.local from sys.path.
+# Import Zenoh while briefly adding that site directory back; keep the loaded
+# module cached, then restore the clean path so user NumPy cannot shadow apt NumPy.
+sys.path.append(_USER_SITE)
+try:
+    import zenoh  # noqa: F401, E402
+finally:
+    sys.path.remove(_USER_SITE)
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
