@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Receive RGB-D from the Jetson over Zenoh and publish it only on this laptop.
 
-Payload (protokol RGD2, lihat zed2i_rgbd_publisher.RgbdZenohSender): RGB
-resolusi penuh dalam JPEG + depth terdesimasi zlib uint16 mm.
+Payload (protokol RGD2 atau RGD3, lihat zed2i_rgbd_publisher.RgbdZenohSender): RGB
+resolusi penuh dalam JPEG + depth terdesimasi zlib uint16 mm.  RGD3 = RGD2 + satu
+double di ujung header (pitch IMU kamera, derajat; NaN bila tidak ada).  Paket yang
+ditolak SELALU menghasilkan peringatan beralasan (dulu dibuang diam-diam: pengirim
+Jetson naik ke RGD3 sementara penerima laptop RGD2, dan tidak ada gambar tanpa jejak).
 
 Topik lama /semantic_transport/{rgb,depth,camera_info} tetap berukuran sama
 dengan depth agar node SAM/semantic tidak berubah.  RGB resolusi penuh
@@ -24,11 +27,62 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, Image
 
 
-MAGIC = b'RGD2'
-META = struct.Struct('!4sIIHHHHddddIIBB')
+MAGIC_V2, MAGIC_V3 = b'RGD2', b'RGD3'
+META_V2 = struct.Struct('!4sIIHHHHddddIIBB')
+META_V3 = struct.Struct('!4sIIHHHHddddIIBBd')          # RGD2 + pitch_deg
+META_BY_MAGIC = {MAGIC_V2: META_V2, MAGIC_V3: META_V3}
+MAGIC, META = MAGIC_V2, META_V2                         # nama lama tetap ada (kompatibilitas)
 CODEC_ZLIB, CODEC_JPEG = 0, 1
 REDUCED_FLAGS = {2: cv2.IMREAD_REDUCED_COLOR_2, 4: cv2.IMREAD_REDUCED_COLOR_4,
                  8: cv2.IMREAD_REDUCED_COLOR_8}
+
+
+class PayloadError(ValueError):
+    """Paket RGB-D ditolak; pesannya menyebut alasannya."""
+
+
+def parse_header(payload):
+    """Urai header paket.  Kembalikan (dict, ukuran_header).  Melempar PayloadError beralasan bila paket tidak sah."""
+    if len(payload) < 4:
+        raise PayloadError(f'paket terlalu pendek ({len(payload)} byte)')
+    magic = bytes(payload[:4])
+    meta = META_BY_MAGIC.get(magic)
+    if meta is None:
+        raise PayloadError(f'protokol tidak dikenal {magic!r} (didukung: RGD2, RGD3); perbarui penerima atau pengirim')
+    if len(payload) < meta.size:
+        raise PayloadError(f'header terpotong ({len(payload)} < {meta.size} byte)')
+    fields = meta.unpack_from(payload)
+    (_, sec, nanosec, rgb_w, rgb_h, depth_w, depth_h, fx, fy, cx, cy, rgb_len, depth_len, codec, depth_factor) = fields[:15]
+    if meta.size + rgb_len + depth_len != len(payload):
+        raise PayloadError(f'panjang paket tidak cocok: header menyatakan {meta.size + rgb_len + depth_len} byte, diterima {len(payload)}')
+    if not depth_factor:
+        raise PayloadError('depth_factor nol')
+    return dict(magic=magic, sec=sec, nanosec=nanosec, rgb_w=rgb_w, rgb_h=rgb_h, depth_w=depth_w, depth_h=depth_h, fx=fx, fy=fy, cx=cx, cy=cy,
+                rgb_len=rgb_len, depth_len=depth_len, codec=codec, depth_factor=depth_factor,
+                pitch_deg=fields[15] if len(fields) > 15 else float('nan')), meta.size
+
+
+def decode_payload(payload, want_full=False):
+    """Paket -> (bgr, depth_m float32, full_bgr atau None, header dict).  Melempar PayloadError/ValueError beralasan."""
+    h, start = parse_header(payload)
+    rgb_blob = payload[start:start + h['rgb_len']]
+    depth_raw = zlib.decompress(payload[start + h['rgb_len']:])
+    if len(depth_raw) != h['depth_w'] * h['depth_h'] * 2:
+        raise PayloadError(f"ukuran depth tidak cocok: {len(depth_raw)} byte, seharusnya {h['depth_w'] * h['depth_h'] * 2}")
+    depth_mm = np.frombuffer(depth_raw, dtype=np.uint16).reshape(h['depth_h'], h['depth_w'])
+    full = None
+    if h['codec'] == CODEC_JPEG:
+        flag = cv2.IMREAD_COLOR if want_full else REDUCED_FLAGS.get(h['depth_factor'], cv2.IMREAD_COLOR)
+        bgr = cv2.imdecode(np.frombuffer(rgb_blob, dtype=np.uint8), flag)
+        if bgr is None:
+            raise PayloadError('JPEG RGB tidak bisa didekode')
+    else:
+        bgr = np.frombuffer(zlib.decompress(rgb_blob), dtype=np.uint8).reshape(h['rgb_h'], h['rgb_w'], 3)
+    if want_full and bgr.shape[:2] == (h['rgb_h'], h['rgb_w']):
+        full = bgr
+    if bgr.shape[:2] != (h['depth_h'], h['depth_w']):
+        bgr = cv2.resize(bgr, (h['depth_w'], h['depth_h']), interpolation=cv2.INTER_AREA)
+    return bgr, depth_mm.astype(np.float32) / 1000.0, full, h
 
 
 class RgbdZenohReceiver(Node):
@@ -57,6 +111,7 @@ class RgbdZenohReceiver(Node):
         self.rgb_full_pub = pub(Image, 'rgb_full_topic')
         self.info_full_pub = pub(CameraInfo, 'camera_info_full_topic')
         self._latest = None
+        self.camera_pitch_deg = float('nan')
         self._lock = threading.Lock()
 
         config = zenoh.Config()
@@ -73,40 +128,16 @@ class RgbdZenohReceiver(Node):
             f"{list(self.get_parameter('zenoh_listen').value)}; DDS LAN tidak dipakai.")
 
     def _on_sample(self, sample):
-        try:
-            self._decode(bytes(sample.payload.to_bytes()))
-        except (ValueError, struct.error, zlib.error, cv2.error) as exc:
-            self.get_logger().warn(f'Frame RGB-D rusak: {exc}', throttle_duration_sec=5.0)
-
-    def _decode(self, payload):
-        (magic, sec, nanosec, rgb_w, rgb_h, depth_w, depth_h, fx, fy, cx, cy,
-         rgb_len, depth_len, codec, depth_factor) = META.unpack_from(payload)
-        if magic != MAGIC or META.size + rgb_len + depth_len != len(payload) or not depth_factor:
-            return
-        start = META.size
-        rgb_blob = payload[start:start + rgb_len]
-        depth_raw = zlib.decompress(payload[start + rgb_len:])
-        if len(depth_raw) != depth_w * depth_h * 2:
-            return
-        depth_mm = np.frombuffer(depth_raw, dtype=np.uint16).reshape(depth_h, depth_w)
-
         want_full = (self.rgb_full_pub.get_subscription_count() > 0
                      or self.info_full_pub.get_subscription_count() > 0)
-        full = None
-        if codec == CODEC_JPEG:
-            flag = cv2.IMREAD_COLOR if want_full else REDUCED_FLAGS.get(depth_factor, cv2.IMREAD_COLOR)
-            bgr = cv2.imdecode(np.frombuffer(rgb_blob, dtype=np.uint8), flag)
-            if bgr is None:
-                return
-        else:
-            bgr = np.frombuffer(zlib.decompress(rgb_blob), dtype=np.uint8).reshape(rgb_h, rgb_w, 3)
-        if want_full and bgr.shape[:2] == (rgb_h, rgb_w):
-            full = bgr
-        if bgr.shape[:2] != (depth_h, depth_w):
-            bgr = cv2.resize(bgr, (depth_w, depth_h), interpolation=cv2.INTER_AREA)
+        try:
+            bgr, depth, full, h = decode_payload(bytes(sample.payload.to_bytes()), want_full)
+        except (ValueError, struct.error, zlib.error, cv2.error) as exc:       # PayloadError adalah ValueError
+            self.get_logger().warn(f'Paket RGB-D ditolak: {exc}', throttle_duration_sec=5.0)
+            return
+        self.camera_pitch_deg = h['pitch_deg']                                   # IMU kamera (RGD3); NaN pada RGD2
         with self._lock:
-            self._latest = (bgr, depth_mm.astype(np.float32) / 1000.0, full,
-                            sec, nanosec, (fx, fy, cx, cy), depth_factor)
+            self._latest = (bgr, depth, full, h['sec'], h['nanosec'], (h['fx'], h['fy'], h['cx'], h['cy']), h['depth_factor'])
 
     @staticmethod
     def _image(array, encoding, stamp, frame_id):
