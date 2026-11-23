@@ -64,3 +64,43 @@ def test_overshoot_guard_cancels_when_robot_moves_away_after_approach():
         ok, msg = node.navigate((0.0, 0.0, 0.0), via=False)
     assert not ok and 'menjauh' in msg
     assert any(u.endswith('/api/nav2/cancel-goal') for u in calls)
+
+
+def _rot_node(poses, **extra):
+    node = make(999.9)
+    params = {'loc_stale_s': 2.0, 'loc_stale_grace_s': 3.0, 'gateway': 'http://x', 'gateway_url': 'http://g', 'integrated': True,
+              'goal_tol_xy': .27, 'goal_tol_yaw_deg': 16.0, 'nav_timeout_s': 30.0, 'overshoot_m': 0.5, 'rotate_in_place': True,
+              'rotate_trigger_m': 0.22, 'rotate_timeout_s': 5.0}
+    params.update(extra)
+    node.get_parameter = lambda k: types.SimpleNamespace(value=params[k])
+    seq = iter(poses)
+    last = [poses[-1]]
+    def pose():
+        try: last[0] = next(seq)
+        except StopIteration: pass
+        return last[0]
+    node.pose = pose
+    node.status = lambda *a, **k: None
+    node.log = lambda *a, **k: None
+    node.current_pid = 'P'
+    return node
+
+
+def test_rotate_in_place_turns_with_zero_linear_then_stops():
+    node = _rot_node([(0, 0, -1.5), (0, 0, -0.8), (0, 0, -0.1), (0, 0, 0.0)] + [(0, 0, 0.0)] * 30)
+    sent = []
+    with mock.patch.object(m, '_post', side_effect=lambda url, body, timeout=3.0: (sent.append((url, body)) or {'success': True})), \
+            mock.patch.object(m.time, 'sleep'):
+        ok, msg = node.rotate_to(0.0, 16.0, generation=3)
+    assert ok and 'putar di tempat' in msg
+    cmds = [b for u, b in sent if u.endswith('/api/cmd_vel')]
+    assert all(c['linear'] == 0.0 for c in cmds)
+    assert any(c['angular'] > 0 for c in cmds) and cmds[-1] == {'linear': 0.0, 'angular': 0.0}
+    assert any(u.endswith('/api/nav2/cancel-goal') for u, _ in sent)
+
+
+def test_rotate_in_place_aborts_if_robot_drifts():
+    node = _rot_node([(0, 0, -1.5), (0.6, 0, -1.4)] + [(0.6, 0, -1.4)] * 10)
+    with mock.patch.object(m, '_post', return_value={'success': True}), mock.patch.object(m.time, 'sleep'):
+        ok, msg = node.rotate_to(0.0, 16.0)
+    assert not ok and 'bergeser' in msg

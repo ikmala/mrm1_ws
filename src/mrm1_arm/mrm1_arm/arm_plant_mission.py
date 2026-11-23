@@ -89,6 +89,9 @@ class ArmPlantMission(Node):
         p('tilt_deg', 45)
         p('servo_settle_s', 3.0)
         p('goal_tol_xy', 0.27)            # Nav2 xy_goal_tolerance 0.25 (nav2_params; dilonggarkan karena robot lambat/busur lebar)
+        p('rotate_in_place', True)        # misi scan: dekat goal -> Nav2 dibatalkan, worker memutar robot di tempat ke arah akhir
+        p('rotate_trigger_m', 0.22)
+        p('rotate_timeout_s', 45.0)
         p('overshoot_m', 0.5)             # pengaman: bila jarak ke goal naik > ini dari jarak terdekat (setelah sempat mendekat) -> goal dibatalkan
         p('goal_tol_yaw_deg', 16.0)       # Nav2 yaw_goal_tolerance 0.25 rad
         p('nav_timeout_s', 180.0)
@@ -229,6 +232,55 @@ class ArmPlantMission(Node):
                 return False
             time.sleep(0.3)
 
+    def rotate_to(self, yaw_goal, tol_deg, generation=None):
+        """Putar robot di tempat (linear 0) ke yaw_goal lewat /api/cmd_vel.  Berhenti bila sampai, timeout, lokalisasi macet, atau robot bergeser."""
+        base = str(self.get_parameter('gateway_url').value).rstrip('/')
+        if generation is not None:
+            _post(self.get_parameter('gateway').value + '/api/nav2/cancel-goal', {'generation': generation})
+            time.sleep(0.6)
+        start = self.pose()
+        if start is None:
+            return False, 'Pose robot tidak tersedia untuk putar di tempat.'
+        tol = math.radians(tol_deg) * 0.6
+        end = time.time() + float(self.get_parameter('rotate_timeout_s').value)
+        stable = None
+        stale = None
+        reason = ''
+        try:
+            while time.time() < end:
+                pose = self.pose()
+                if pose is None or not self.loc_fresh():
+                    stale = stale or time.time()
+                    if time.time() - stale > 3.0:
+                        reason = 'lokalisasi macet saat memutar'
+                        break
+                    _post(f'{base}/api/cmd_vel', {'linear': 0.0, 'angular': 0.0}, timeout=2.0)
+                    time.sleep(0.1)
+                    continue
+                stale = None
+                if math.hypot(pose[0] - start[0], pose[1] - start[1]) > 0.40:
+                    reason = 'robot bergeser >40 cm saat memutar'
+                    break
+                err = math.atan2(math.sin(yaw_goal - pose[2]), math.cos(yaw_goal - pose[2]))
+                if abs(err) <= tol:
+                    stable = stable or time.time()
+                    _post(f'{base}/api/cmd_vel', {'linear': 0.0, 'angular': 0.0}, timeout=2.0)
+                    if time.time() - stable >= 0.8:
+                        return True, f'tiba (putar di tempat, sisa {math.degrees(abs(err)):.0f} deg)'
+                else:
+                    stable = None
+                    w = max(0.40, min(0.80, 1.2 * abs(err))) * (1.0 if err > 0 else -1.0)
+                    reply = _post(f'{base}/api/cmd_vel', {'linear': 0.0, 'angular': w}, timeout=2.0)
+                    if not reply.get('success'):
+                        reason = f'perintah putar ditolak: {reply.get("message")}'
+                        break
+                time.sleep(0.1)
+            else:
+                reason = 'putar di tempat melewati batas waktu'
+        finally:
+            _post(f'{base}/api/cmd_vel', {'linear': 0.0, 'angular': 0.0}, timeout=2.0)
+        return False, reason
+
     def pose(self):
         try:
             t = self.tf_buffer.lookup_transform(self.frame, 'base_footprint', Time(),
@@ -322,6 +374,12 @@ class ArmPlantMission(Node):
                         _post(self.get_parameter('gateway').value + '/api/nav2/cancel-goal', {'generation': generation})
                     return False, (f'Robot menjauh dari goal setelah sempat mendekat (terdekat {best_dist * 100:.0f} cm, sekarang {dist_now * 100:.0f} cm); '
                                    'goal dibatalkan agar robot tidak menabrak. Periksa kecepatan/putaran motor.')
+            if (pose and integrated and not via and bool(self.get_parameter('rotate_in_place').value)
+                    and math.hypot(pose[0] - gx, pose[1] - gy) <= float(self.get_parameter('rotate_trigger_m').value)
+                    and abs(math.atan2(math.sin(pose[2] - gyaw), math.cos(pose[2] - gyaw))) > tol_yaw):
+                self.log(f'Dekat goal ({math.hypot(pose[0] - gx, pose[1] - gy) * 100:.0f} cm): Nav2 dibatalkan, memutar di tempat.')
+                self.status('navigating', self.current_pid, 'Memutar di tempat ke arah polybag')
+                return self.rotate_to(gyaw, math.degrees(tol_yaw), generation)
             if pose and nav_done:
                 dxy = math.hypot(pose[0] - gx, pose[1] - gy)
                 dyaw = abs(math.atan2(math.sin(pose[2] - gyaw), math.cos(pose[2] - gyaw)))
