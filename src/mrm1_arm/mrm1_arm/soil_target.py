@@ -47,6 +47,7 @@ from pathlib import Path
 
 import numpy as np
 import rclpy
+from mrm1_arm.clean_run import run_clean
 from geometry_msgs.msg import PointStamped, TransformStamped
 from rosidl_runtime_py.set_message import set_message_fields
 from .session_measurements import DwellSamples, save_no_sensor, save_samples
@@ -308,7 +309,7 @@ class SoilTarget(Node):
         # sebelum rclpy dimuat (lihat atas berkas); jangan menimpanya lagi di sini
         # dengan nilai laptop yang dikodekan keras, supaya override Jetson ikut berlaku.
         env = dict(os.environ, PYTHONUNBUFFERED='1')
-        return subprocess.run(['bash', '-lc', cmd], env=env, capture_output=True, text=True, timeout=timeout)
+        return run_clean(['bash', '-lc', cmd], timeout=timeout, env=env, capture_output=True, text=True)
 
     def _on_scan(self, _req, res):
         if not self.busy.acquire(blocking=False):

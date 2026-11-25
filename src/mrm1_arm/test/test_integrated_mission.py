@@ -10,15 +10,16 @@ from mrm1_arm import session_measurements as samples
 def runner(tmp_path, monkeypatch, dry=False, fail_scan=False, fail_insert=False):
     events = []
     params = dict(plants=['A', 'B'], csv_path=str(tmp_path/'results.csv'), dry_run=dry,
-                  integrated=True, session_dir=str(tmp_path), semantic_map_path='', decision_path='', sensor_required=True)
+                  integrated=True, session_dir=str(tmp_path), semantic_map_path='', decision_path='', sensor_required=True,
+                  plan='', plan_file='', route_only=False, return_home=False, camera_duty=False)
     node = SimpleNamespace(get_parameter=lambda k: SimpleNamespace(value=params[k]),
                            registry={'A': {}, 'B': {}}, log=lambda *a, **k: None,
                            status=lambda phase, *a, **k: events.append(phase),
-                           approach_goal=lambda _: (0, 0, 0),
-                           navigate=lambda _: (True, 'arrived'),
-                           set_tilt=lambda: (True, 'tilt'), scan='scan', insert='insert',
-                           backoff=lambda: events.append('reverse'))
-    def capture(pid):
+                           approach_goal=lambda _, station='depan': (0, 0, 0),
+                           navigate=lambda _, via=False: (True, 'arrived'),
+                           set_tilt=lambda angle=None: (True, 'tilt'), scan='scan', insert='insert',
+                           backoff=lambda: events.append('reverse'), pose=lambda: None, camera_power=lambda on: True, nav_fail_streak=0, write_diag=lambda *a, **k: None)
+    def capture(pid, station='depan'):
         events.append('capture_'+pid)
         node.scan_frame = tmp_path/pid/'fresh_frame'
         return True, 'captured'
@@ -32,7 +33,7 @@ def runner(tmp_path, monkeypatch, dry=False, fail_scan=False, fail_insert=False)
                                       (not (fail_scan if client == 'scan' else fail_insert), client))
     node.generate_session_map = lambda ids: events.append('generate_'+','.join(ids))
     node.check_semantic_sources = lambda ids: None
-    node.visit = lambda pid, dry_, integrated: mission.ArmPlantMission.visit(node, pid, dry_, integrated)
+    node.visit = lambda pid, dry_, integrated, prev='', station='depan': mission.ArmPlantMission.visit(node, pid, dry_, integrated, prev, station)
     monkeypatch.setattr(mission.time, 'sleep', lambda _: None)
     return node, events
 
@@ -156,10 +157,10 @@ def test_final_map_links_actual_sensor_and_soil_target_to_same_session(tmp_path,
     commands=[]
     def process(command,**kw):
         commands.append(command)
-        if command[3]=='semantic_plant_map':
+        if 'semantic_plant_map' in command:
             out=root/'semantic_map';out.mkdir()
             (out/'semantic_map.json').write_text(json.dumps(dict(plants=[{'id':'A'},{'id':'B'}])))
-    monkeypatch.setattr(mission.subprocess,'run',process)
+    monkeypatch.setattr(mission, 'run_clean', process)
     params=dict(session_dir=str(root),dry_run=False,registry='registry.json',model='custom_jetson.pt')
     node=SimpleNamespace(get_parameter=lambda k:SimpleNamespace(value=params[k]),status=lambda *a,**k:None)
     mission.ArmPlantMission.generate_session_map(node,['A','B'])
@@ -170,7 +171,8 @@ def test_final_map_links_actual_sensor_and_soil_target_to_same_session(tmp_path,
     assert all(p['soil_target']['source']=='session_scan+local_depth' for p in doc['plants'])
     assert len(commands)==2
     # Jalur checkpoint datang dari parameter 'model' (bisa Jetson), bukan lagi dikodekan keras.
-    assert '--segment' in commands[0] and commands[0][commands[0].index('--model') + 1] == 'custom_jetson.pt'
+    joined = ' '.join(commands[0])
+    assert '--segment' in joined and '--model custom_jetson.pt' in joined
     assert commands[1][-2:] == ['--analysis', 'analysis_seg']
     (root/'B/soil_measurement.json').unlink()
     with pytest.raises(ValueError):mission.ArmPlantMission.generate_session_map(node,['A','B'])

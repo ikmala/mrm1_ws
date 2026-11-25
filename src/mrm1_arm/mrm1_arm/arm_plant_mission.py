@@ -43,6 +43,7 @@ from datetime import datetime
 from pathlib import Path
 
 import rclpy
+from mrm1_arm.clean_run import run_clean
 from rclpy.duration import Duration
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
@@ -422,7 +423,7 @@ class ArmPlantMission(Node):
         """True bila bt_navigator dan controller_server berstatus lifecycle active."""
         for node in ('/bt_navigator', '/controller_server'):
             try:
-                out = subprocess.run(['ros2', 'lifecycle', 'get', node], capture_output=True, text=True, timeout=12).stdout
+                out = run_clean(['ros2', 'lifecycle', 'get', node], timeout=12, capture_output=True, text=True).stdout
             except Exception:
                 return False
             if 'active' not in out or 'inactive' in out:
@@ -616,7 +617,7 @@ class ArmPlantMission(Node):
             if not ok:
                 return False, message
             before = set(plant_dir.iterdir())
-            proc = subprocess.run(['ros2', 'run', 'mrm1_semantic_mapping', 'rgbd_snapshot',
+            proc = run_clean(['ros2', 'run', 'mrm1_semantic_mapping', 'rgbd_snapshot',
                                    '--ros-args', '-p', 'count:=1', '-p', 'output_dir:='+str(plant_dir)],
                                   timeout=60, check=False)
             frames = sorted(p for p in set(plant_dir.iterdir())-before if p.is_dir())
@@ -666,7 +667,7 @@ class ArmPlantMission(Node):
             ['ros2', 'run', 'mrm1_semantic_mapping', 'semantic_plant_map', str(root),
              '--registry', self.get_parameter('registry').value, '--analysis', 'analysis_seg']]
         for command in commands:
-            subprocess.run(command, timeout=14400, check=True)
+            run_clean(command, timeout=14400, check=True)
         path = root/'semantic_map'/'semantic_map.json'
         doc = json.loads(path.read_text())
         mapped = {p['id'] for p in doc['plants']}

@@ -15,10 +15,11 @@ def runner(tmp_path, monkeypatch, plan=None, decisions=(), semantic='', sensor_r
     plan = list(plan or [])
     params = dict(plants=['A', 'B'], csv_path=str(tmp_path / 'results.csv'), dry_run=dry, integrated=True,
                   session_dir=str(tmp_path / 'sesi'), semantic_map_path=semantic, decision_path=str(tmp_path / 'decision.json'),
-                  sensor_required=sensor_required)
+                  sensor_required=sensor_required, plan='', plan_file='', route_only=False, return_home=False, camera_duty=False)
     node = SimpleNamespace(get_parameter=lambda k: SimpleNamespace(value=params[k]), registry={'A': {}, 'B': {}},
-                           log=lambda *a, **k: None, status=lambda phase, *a, **k: events.append((phase, a, k)))
-    def visit(pid, dry_, integrated):
+                           log=lambda *a, **k: None, status=lambda phase, *a, **k: events.append((phase, a, k)),
+                           pose=lambda: None, nav_fail_streak=0, write_diag=lambda *a, **k: None)
+    def visit(pid, dry_, integrated, prev='', station='depan'):
         kind = plan.pop(0) if plan else 'ok'
         visits.append((pid, kind))
         goal = (0, 0, 0)
@@ -28,7 +29,7 @@ def runner(tmp_path, monkeypatch, plan=None, decisions=(), semantic='', sensor_r
         return False, goal, 'tiba', 'scan ok', 'sensor gagal naik', False, 'Penancapan: sensor gagal naik'
     node.visit = visit
     node.check_semantic_sources = lambda ids: events.append(('semantic_check', ids, {}))
-    node.set_aside = lambda pid, why, attempt: events.append(('aside', pid, why))
+    node.set_aside = lambda pid, why, attempt, station='depan': events.append(('aside', pid, why))
     node.generate_session_map = lambda ids: events.append(('generate', ids, {}))
     node.ask_operator = lambda pid, message, retryable: (events.append(('ask', pid, retryable)) or decisions.pop(0))
     monkeypatch.setattr(mission.time, 'sleep', lambda _: None)
@@ -86,7 +87,7 @@ def test_without_decision_path_first_failure_stops_like_before(tmp_path, monkeyp
     node, events, visits = runner(tmp_path, monkeypatch, plan=['scan'])
     node.get_parameter = lambda k: SimpleNamespace(value={**dict(plants=['A', 'B'], csv_path=str(tmp_path / 'r.csv'), dry_run=False, integrated=True,
                                                                   session_dir=str(tmp_path / 's'), semantic_map_path='', decision_path='',
-                                                                  sensor_required=True)}[k])
+                                                                  sensor_required=True, plan='', plan_file='', route_only=False, return_home=False, camera_duty=False)}[k])
     mission.ArmPlantMission.run(node)
     assert names(events)[-1] == 'failed' and len(visits) == 1
 
@@ -100,6 +101,7 @@ def test_ask_operator_reads_decision_file_and_ignores_unsafe_actions(tmp_path, m
         try: decision.write_text(next(answers))
         except StopIteration: pass
     monkeypatch.setattr(mission.time, 'sleep', fake_sleep)
+    monkeypatch.setattr(mission.rclpy, 'ok', lambda: True)
     assert mission.ArmPlantMission.ask_operator(node, 'A', 'x', retryable=False) == 'abort'   # retry/skip ditolak
     answers = iter(['{"action": "skip"}'])
     assert mission.ArmPlantMission.ask_operator(node, 'A', 'x', retryable=True) == 'skip'
@@ -181,9 +183,9 @@ def test_optional_sensor_records_no_data_and_final_map_accepts_it(tmp_path, monk
     saved = json.loads((root / 'A' / 'soil_measurement.json').read_text())
     assert saved['sensor_available'] is False and saved['samples'] == [] and not (root / 'soil_measurements.csv').exists()
     def process(command, **kw):
-        if command[3] == 'semantic_plant_map':
+        if 'semantic_plant_map' in command:
             out = root / 'semantic_map'; out.mkdir(); (out / 'semantic_map.json').write_text(json.dumps(dict(plants=[{'id': 'A'}])))
-    monkeypatch.setattr(mission.subprocess, 'run', process)
+    monkeypatch.setattr(mission, 'run_clean', process)
     def node_for(required):
         params = dict(session_dir=str(root), dry_run=False, registry='r.json', model='m.pt', sensor_required=required)
         return SimpleNamespace(get_parameter=lambda k: SimpleNamespace(value=params[k]), status=lambda *a, **k: None)
