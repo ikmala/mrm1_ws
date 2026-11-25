@@ -37,6 +37,7 @@ os.environ['CYCLONEDDS_URI'] = os.environ.get(
 
 import threading
 import time
+from collections import deque
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -135,6 +136,8 @@ class ArmPlantMission(Node):
         p('csv_path', str(WS / 'hasil' / f'misi_tancap_{datetime.now():%Y%m%d_%H%M}.csv'))
         self.tf_buffer = Buffer()
         self.trail_stop = threading.Event()
+        self.nav_fail_streak = 0
+        self.loc_samples = deque(maxlen=240)       # (waktu, umur map->odom di worker) tiap 0,4 detik: bukti saat Nav2 kehilangan posisi
         self.current_pid = ''
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.soil_params = self.create_client(SetParameters, '/soil_target/set_parameters')
@@ -177,6 +180,11 @@ class ArmPlantMission(Node):
         file = Path(status_path).expanduser().with_name('path.json')
         points, last, flushed = [], None, 0.0
         while not self.trail_stop.is_set():
+            try:
+                age = self.loc_age()
+                self.loc_samples.append((round(time.time(), 1), None if age is None else round(age, 2)))
+            except Exception:
+                pass
             pose = self.pose()
             if pose and (last is None or math.hypot(pose[0] - last[0], pose[1] - last[1]) > 0.03
                          or abs(math.atan2(math.sin(pose[2] - last[2]), math.cos(pose[2] - last[2]))) > 0.1):
@@ -391,6 +399,24 @@ class ArmPlantMission(Node):
         return plant['x'] - d * math.cos(yaw), plant['y'] - d * math.sin(yaw), yaw
 
     def navigate(self, goal, via=False):
+        """Bungkus _navigate: hitung kegagalan beruntun supaya misi berhenti jelas bila Nav2 kehilangan posisi."""
+        ok, message = self._navigate(goal, via)
+        self.nav_fail_streak = 0 if ok else getattr(self, 'nav_fail_streak', 0) + 1
+        return ok, message
+
+    def write_diag(self, reason):
+        """Simpan bukti kegagalan navigasi beruntun ke <run_dir>/diag.json (dibandingkan dengan log Nav2 pada jam yang sama)."""
+        status_path = self.get_parameter('status_path').value
+        if not status_path:
+            return
+        try:
+            file = Path(status_path).expanduser().with_name('diag.json')
+            file.write_text(json.dumps(dict(waktu=time.time(), alasan=reason, kegagalan_beruntun=self.nav_fail_streak,
+                                            umur_map_odom_worker_sekarang=self.loc_age(), sampel_umur_map_odom_worker=list(self.loc_samples)), indent=1))
+        except Exception:
+            pass
+
+    def _navigate(self, goal, via=False):
         """via=True: titik jalur antara (toleransi xy lebih longgar, arah akhir diabaikan)."""
         gx, gy, gyaw = goal
         if not self.loc_fresh(wait_s=8.0):
@@ -794,6 +820,11 @@ class ArmPlantMission(Node):
                         break
                     if not interactive:
                         self.status('failed', pid, reason)
+                        return
+                    if self.nav_fail_streak >= 2 and 'Navigasi' in reason:
+                        self.write_diag(reason)
+                        self.status('failed', pid, 'Navigasi gagal 2 kali beruntun: Nav2 kemungkinan kehilangan posisi. Hentikan lalu jalankan ulang Nav2 dan tetapkan posisi awal, kemudian mulai lagi.')
+                        self.log(f'{label}: navigasi gagal {self.nav_fail_streak}x beruntun; misi dihentikan (lihat diag.json).', error=True)
                         return
                     action = self.ask_operator(label, reason, retryable)
                     if action == 'abort':

@@ -160,3 +160,27 @@ def test_frame_brightness_detects_dark_and_bright(tmp_path):
     cv2.imwrite(str(d / 'rgb.png'), np.full((8, 8, 3), 120, np.uint8))
     assert m.frame_brightness(d) > m.LOW_LIGHT_MEAN
     assert m.frame_brightness(tmp_path / 'tidak_ada') is None
+
+
+def test_nav_fail_streak_counts_and_resets():
+    node = make(999.9)
+    node.nav_fail_streak = 0
+    results = iter([(False, 'x'), (False, 'y'), (True, 'ok'), (False, 'z')])
+    node._navigate = lambda goal, via=False: next(results)
+    assert node.navigate((0, 0, 0))[0] is False and node.nav_fail_streak == 1
+    assert node.navigate((0, 0, 0))[0] is False and node.nav_fail_streak == 2
+    assert node.navigate((0, 0, 0))[0] is True and node.nav_fail_streak == 0
+    assert node.navigate((0, 0, 0))[0] is False and node.nav_fail_streak == 1
+
+
+def test_write_diag_saves_samples(tmp_path):
+    import json
+    from collections import deque
+    node = make(999.9)
+    params = {'status_path': str(tmp_path / 'status.json')}
+    node.get_parameter = lambda k: types.SimpleNamespace(value=params[k])
+    node.nav_fail_streak = 2
+    node.loc_samples = deque([(1.0, 0.1), (2.0, 5.5)], maxlen=10)
+    node.write_diag('Navigasi: gagal')
+    data = json.loads((tmp_path / 'diag.json').read_text())
+    assert data['kegagalan_beruntun'] == 2 and data['sampel_umur_map_odom_worker'][1][1] == 5.5
