@@ -423,6 +423,13 @@ class ArmPlantMission(Node):
             age = self.loc_age()
             return False, ('Lokalisasi macet: map->odom ' + ('tidak ada' if age is None else f'berumur {age:.0f} detik') +
                            '; goal tidak dikirim. Periksa AMCL/lidar/odometri lalu coba lagi.')
+        try:
+            with urllib.request.urlopen(self.get_parameter('gateway').value + '/api/nav2/goal-status', timeout=3) as response:
+                if json.load(response).get('tf_stale'):
+                    self.nav_fail_streak = 2
+                    return False, 'Navigasi: Nav2 kehilangan posisi (TF basi); goal tidak dikirim. Mulai ulang Nav2 dan tetapkan posisi awal.'
+        except Exception:
+            pass
         res = _post(self.get_parameter('gateway').value + '/api/nav2/goal', {'x': gx, 'y': gy, 'yaw': gyaw},
                     timeout=40.0)
         if not res.get('success'):
@@ -463,6 +470,9 @@ class ArmPlantMission(Node):
             if integrated:
                 with urllib.request.urlopen(self.get_parameter('gateway').value + '/api/nav2/goal-status', timeout=3) as response:
                     nav = json.load(response)
+                if nav.get('tf_stale'):
+                    self.nav_fail_streak = 2
+                    return False, 'Navigasi: Nav2 kehilangan posisi (TF basi). Mulai ulang Nav2 dan tetapkan posisi awal.'
                 if nav.get('generation') != generation or nav.get('phase') in ('failed', 'cancelled'):
                     return False, 'Navigasi gagal/digantikan sebelum scan.'
                 nav_done = nav.get('phase') == 'succeeded'
