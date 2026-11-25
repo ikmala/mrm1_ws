@@ -240,3 +240,14 @@ def test_recover_nav2_restarts_with_last_pose_and_waits_active():
             mock.patch.object(m.time, 'time', side_effect=(i * 0.5 for i in __import__('itertools').count())):
         assert node.recover_nav2() is True
     assert sent[0][0].endswith('/api/initialpose') and sent[0][1] == {'x': 1.5, 'y': -2.0, 'yaw': 0.3}
+
+
+def test_capture_plant_refuses_when_localization_stale(tmp_path):
+    node = make(400.0)                       # map->odom basi
+    params = {'session_dir': str(tmp_path), 'loc_stale_s': 2.0}
+    node.get_parameter = lambda k: types.SimpleNamespace(value=params[k])
+    node.status = lambda *a, **k: None
+    node.set_tilt = lambda angle=None: (True, 'ok')
+    with mock.patch.object(m.time, 'sleep'), mock.patch.object(m.time, 'time', side_effect=(i * 2.0 for i in __import__('itertools').count())):
+        ok, msg = node.capture_plant('P1')
+    assert not ok and 'lokalisasi macet' in msg

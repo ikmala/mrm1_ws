@@ -612,6 +612,8 @@ class ArmPlantMission(Node):
         sweep = f'{root.name}_{plant_id}' + ('' if station == 'depan' else f'_{station}')
         self.scan_frame = None
         for index, angle in enumerate((45, 85, 115)):
+            if not self.loc_fresh(wait_s=5.0):
+                return False, 'Scan dibatalkan: lokalisasi macet (map->odom tidak segar). Periksa/ulang Nav2 lalu coba lagi.'
             self.status('plant_scan', plant_id, f'Scan tanaman: sudut {angle} derajat')
             ok, message = self.set_tilt(angle)
             if not ok:
@@ -633,8 +635,13 @@ class ArmPlantMission(Node):
             transforms = dict(image_stamp=info['stamp'])
             for key, dest in [('camera_to_odom', 'odom'), ('camera_to_map', self.frame), ('map_to_camera', 'camera_color_optical_frame')]:
                 source = self.frame if key == 'map_to_camera' else 'camera_color_optical_frame'
-                tf = self.tf_buffer.lookup_transform(dest, source, stamp,
-                                                    timeout=Duration(seconds=2.0))
+                try:
+                    tf = self.tf_buffer.lookup_transform(dest, source, stamp,
+                                                        timeout=Duration(seconds=2.0))
+                except TransformException as exc:
+                    age = self.loc_age()
+                    return False, ('Scan dibatalkan: transformasi kamera ke peta tidak tersedia (lokalisasi macet'
+                                   + ('' if age is None else f', map->odom berumur {age:.0f} detik') + f'). {str(exc)[:120]}')
                 transforms[key] = message_to_ordereddict(tf)
             (frame/'robot_transforms.json').write_text(json.dumps(transforms, indent=2))
             (frame/'scan.json').write_text(json.dumps(dict(
