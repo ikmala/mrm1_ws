@@ -184,3 +184,59 @@ def test_write_diag_saves_samples(tmp_path):
     node.write_diag('Navigasi: gagal')
     data = json.loads((tmp_path / 'diag.json').read_text())
     assert data['kegagalan_beruntun'] == 2 and data['sampel_umur_map_odom_worker'][1][1] == 5.5
+
+
+def _rec_node(params_extra=None):
+    node = make(999.9)
+    params = {'nav2_recoveries': 2, 'gateway': 'http://x'}
+    params.update(params_extra or {})
+    node.get_parameter = lambda k: types.SimpleNamespace(value=params[k])
+    node.nav_fail_streak = 0
+    node.nav2_recoveries = 0
+    node.last_fail_tf_stale = False
+    node.log = lambda *a, **k: None
+    return node
+
+
+def test_navigate_recovers_nav2_then_retries_goal():
+    node = _rec_node()
+    calls = []
+
+    def fake_nav(goal, via=False):
+        calls.append('nav')
+        if len(calls) == 1:
+            node.last_fail_tf_stale = True
+            return False, 'Navigasi: Nav2 kehilangan posisi (TF basi)'
+        return True, 'tiba'
+    node._navigate = fake_nav
+    node.recover_nav2 = lambda: calls.append('recover') or True
+    ok, msg = node.navigate((0, 0, 0))
+    assert ok and calls == ['nav', 'recover', 'nav'] and node.nav_fail_streak == 0
+
+
+def test_navigate_stops_after_recovery_limit():
+    node = _rec_node({'nav2_recoveries': 1})
+    calls = []
+
+    def fake_nav(goal, via=False):
+        calls.append('nav')
+        node.last_fail_tf_stale = True
+        return False, 'Navigasi: TF basi'
+    node._navigate = fake_nav
+    node.recover_nav2 = lambda: calls.append('recover') or True
+    ok, msg = node.navigate((0, 0, 0))
+    assert not ok and calls == ['nav', 'recover', 'nav'] and node.nav_fail_streak >= 2
+
+
+def test_recover_nav2_restarts_with_last_pose_and_waits_active():
+    node = _rec_node()
+    node.pose = lambda: (1.5, -2.0, 0.3)
+    node.status = lambda *a, **k: None
+    node.current_pid = 'P'
+    node.nav2_active = lambda: True
+    node.loc_fresh = lambda wait_s=0.0: True
+    sent = []
+    with mock.patch.object(m, '_post', side_effect=lambda url, body, timeout=3.0: (sent.append((url, body)) or {'success': True})), mock.patch.object(m.time, 'sleep'), \
+            mock.patch.object(m.time, 'time', side_effect=(i * 0.5 for i in __import__('itertools').count())):
+        assert node.recover_nav2() is True
+    assert sent[0][0].endswith('/api/initialpose') and sent[0][1] == {'x': 1.5, 'y': -2.0, 'yaw': 0.3}

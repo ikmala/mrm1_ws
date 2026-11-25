@@ -114,6 +114,7 @@ class ArmPlantMission(Node):
         p('rotate_in_place', True)        # misi scan: dekat goal -> Nav2 dibatalkan, worker memutar robot di tempat ke arah akhir
         p('rotate_trigger_m', 0.45)       # jarak ke goal di mana worker mengambil alih pendekatan akhir (hadap goal -> maju lurus -> putar ke arah akhir)
         p('rotate_timeout_s', 45.0)
+        p('nav2_recoveries', 3)           # maks. pemulihan otomatis Nav2 (mulai ulang + pose terakhir) per misi bila TF Nav2 basi
         p('overshoot_m', 0.5)             # pengaman: bila jarak ke goal naik > ini dari jarak terdekat (setelah sempat mendekat) -> goal dibatalkan
         p('goal_tol_yaw_deg', 16.0)       # Nav2 yaw_goal_tolerance 0.25 rad
         p('nav_timeout_s', 180.0)
@@ -137,6 +138,8 @@ class ArmPlantMission(Node):
         self.tf_buffer = Buffer()
         self.trail_stop = threading.Event()
         self.nav_fail_streak = 0
+        self.last_fail_tf_stale = False
+        self.nav2_recoveries = 0
         self.loc_samples = deque(maxlen=240)       # (waktu, umur map->odom di worker) tiap 0,4 detik: bukti saat Nav2 kehilangan posisi
         self.current_pid = ''
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -399,10 +402,59 @@ class ArmPlantMission(Node):
         return plant['x'] - d * math.cos(yaw), plant['y'] - d * math.sin(yaw), yaw
 
     def navigate(self, goal, via=False):
-        """Bungkus _navigate: hitung kegagalan beruntun supaya misi berhenti jelas bila Nav2 kehilangan posisi."""
+        """Bungkus _navigate: hitung kegagalan beruntun; bila TF Nav2 basi, pulihkan Nav2 otomatis (batas per misi) lalu coba lagi."""
+        self.last_fail_tf_stale = False
         ok, message = self._navigate(goal, via)
+        while (not ok and self.last_fail_tf_stale
+               and getattr(self, 'nav2_recoveries', 0) < int(self.get_parameter('nav2_recoveries').value)):
+            self.nav2_recoveries = getattr(self, 'nav2_recoveries', 0) + 1
+            self.log(f'TF Nav2 basi: pemulihan otomatis {self.nav2_recoveries}/{int(self.get_parameter("nav2_recoveries").value)}', error=True)
+            if not self.recover_nav2():
+                break
+            self.last_fail_tf_stale = False
+            ok, message = self._navigate(goal, via)
+        if not ok and self.last_fail_tf_stale:
+            self.nav_fail_streak = 2
         self.nav_fail_streak = 0 if ok else getattr(self, 'nav_fail_streak', 0) + 1
         return ok, message
+
+    def nav2_active(self):
+        """True bila bt_navigator dan controller_server berstatus lifecycle active."""
+        for node in ('/bt_navigator', '/controller_server'):
+            try:
+                out = subprocess.run(['ros2', 'lifecycle', 'get', node], capture_output=True, text=True, timeout=12).stdout
+            except Exception:
+                return False
+            if 'active' not in out or 'inactive' in out:
+                return False
+        return True
+
+    def recover_nav2(self):
+        """Mulai ulang Nav2 dengan pose map terakhir (dari AMCL yang masih sehat di worker); True bila Nav2 aktif lagi dan posisinya segar."""
+        pose = self.pose()
+        if pose is None:
+            self.log('Pemulihan Nav2 dibatalkan: pose robot tidak tersedia.', error=True)
+            return False
+        base = self.get_parameter('gateway').value
+        self.status('navigating', self.current_pid, 'Nav2 kehilangan posisi: memulai ulang Nav2')
+        reply = _post(base + '/api/initialpose', {'x': pose[0], 'y': pose[1], 'yaw': pose[2]}, timeout=60.0)
+        if not reply.get('success'):
+            self.log(f'Pemulihan Nav2 gagal: {reply.get("message")}', error=True)
+            return False
+        end = time.time() + 150.0
+        stable = 0
+        while time.time() < end:
+            time.sleep(3.0)
+            if self.nav2_active() and self.loc_fresh():
+                stable += 1
+            else:
+                stable = 0
+            if stable >= 3:
+                self.log('Nav2 pulih: aktif dan posisi segar.')
+                time.sleep(2.0)
+                return True
+        self.log('Pemulihan Nav2 melewati batas waktu.', error=True)
+        return False
 
     def write_diag(self, reason):
         """Simpan bukti kegagalan navigasi beruntun ke <run_dir>/diag.json (dibandingkan dengan log Nav2 pada jam yang sama)."""
@@ -426,7 +478,7 @@ class ArmPlantMission(Node):
         try:
             with urllib.request.urlopen(self.get_parameter('gateway').value + '/api/nav2/goal-status', timeout=3) as response:
                 if json.load(response).get('tf_stale'):
-                    self.nav_fail_streak = 2
+                    self.last_fail_tf_stale = True
                     return False, 'Navigasi: Nav2 kehilangan posisi (TF basi); goal tidak dikirim. Mulai ulang Nav2 dan tetapkan posisi awal.'
         except Exception:
             pass
@@ -471,7 +523,7 @@ class ArmPlantMission(Node):
                 with urllib.request.urlopen(self.get_parameter('gateway').value + '/api/nav2/goal-status', timeout=3) as response:
                     nav = json.load(response)
                 if nav.get('tf_stale'):
-                    self.nav_fail_streak = 2
+                    self.last_fail_tf_stale = True
                     return False, 'Navigasi: Nav2 kehilangan posisi (TF basi). Mulai ulang Nav2 dan tetapkan posisi awal.'
                 if nav.get('generation') != generation or nav.get('phase') in ('failed', 'cancelled'):
                     return False, 'Navigasi gagal/digantikan sebelum scan.'
