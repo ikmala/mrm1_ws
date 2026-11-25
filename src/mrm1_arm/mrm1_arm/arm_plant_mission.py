@@ -128,7 +128,7 @@ class ArmPlantMission(Node):
         p('route_only', False)            # true: uji rute saja (jalan antar polybag, tanpa scan/tancap)
         p('loc_stale_s', 2.0)             # umur maksimum map->odom (AMCL); lebih tua = lokalisasi macet -> goal dibatalkan, misi tidak berputar
         p('loc_stale_grace_s', 3.0)       # toleransi macet sesaat saat navigasi
-        p('camera_duty', True)            # true: kamera MATI saat navigasi, HIDUP hanya untuk scan/tancap (hemat CPU Jetson)
+        p('camera_duty', False)           # true: kamera MATI saat navigasi, HIDUP hanya untuk scan/tancap (hemat CPU Jetson)
         p('gateway_url', 'http://127.0.0.1:9091')
         p('camera_wait_s', 60.0)          # tunggu frame pertama setelah kamera dinyalakan
         p('return_home', True)            # setelah semua tanaman: kembali ke pose awal misi (frame map)
