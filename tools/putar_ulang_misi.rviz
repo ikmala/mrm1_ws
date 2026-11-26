@@ -1,0 +1,78 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+  - Class: rviz_common/Time
+    Name: Time
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Cell Size: 1
+      Plane Cell Count: 20
+    - Class: rviz_default_plugins/Map
+      Name: Peta
+      Enabled: true
+      Topic:
+        Value: /map
+        Durability Policy: Transient Local
+    - Class: rviz_default_plugins/Map
+      Name: Costmap global
+      Enabled: false
+      Color Scheme: costmap
+      Topic:
+        Value: /global_costmap/costmap
+    - Class: rviz_default_plugins/RobotModel
+      Name: Robot
+      Enabled: true
+      Description Source: Topic
+      Description Topic:
+        Value: /robot_description
+        Durability Policy: Transient Local
+    - Class: rviz_default_plugins/LaserScan
+      Name: Lidar
+      Enabled: true
+      Topic:
+        Value: /remote/scan
+        Reliability Policy: Best Effort
+      Size (m): 0.04
+      Color Transformer: FlatColor
+      Color: 0; 200; 255
+    - Class: rviz_default_plugins/Path
+      Name: Jalur global
+      Enabled: true
+      Topic:
+        Value: /plan
+      Color: 47; 125; 79
+    - Class: rviz_default_plugins/Path
+      Name: Jalur lokal
+      Enabled: true
+      Topic:
+        Value: /local_plan
+      Color: 0; 170; 255
+    - Class: rviz_default_plugins/PoseWithCovariance
+      Name: Pose AMCL
+      Enabled: true
+      Topic:
+        Value: /amcl_pose
+    - Class: rviz_default_plugins/TF
+      Name: TF
+      Enabled: false
+    - Class: rviz_default_plugins/Image
+      Name: Kamera
+      Enabled: true
+      Topic:
+        Value: /semantic_transport/rgb
+  Global Options:
+    Fixed Frame: map
+    Background Color: 30; 34; 38
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+  Views:
+    Current:
+      Class: rviz_default_plugins/TopDownOrtho
+      Scale: 120
+Window Geometry:
+  Width: 1400
+  Height: 900
