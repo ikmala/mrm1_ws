@@ -26,6 +26,7 @@ dipakai semantic_plant_map untuk menaruh tanaman di peta 2D.
 import argparse
 import csv
 import json
+import os
 from pathlib import Path
 
 import cv2
@@ -103,6 +104,72 @@ class BoxSam:
             clip = np.zeros_like(mask)
             clip[int(max(0, y0)):int(np.ceil(y1)), int(max(0, x0)):int(np.ceil(x1))] = True
             out.append((mask & clip, float(scores.max())))
+        return out
+
+
+class MobileBoxSam:
+    """MobileSAM (ultralytics SAMPredictor + mobile_sam.pt), mengikuti plant-recon-viewpoints (YoloPromptSam):
+    kotak deteksi YOLO melon menjadi prompt, MobileSAM membuat mask per kotak.  Seperti repo, mask DAUN
+    disaring warna hijau (HSV H 30..90, S>=50, V>=25) karena SAM bocor ke latar di sela daun tipis.  Buah melon
+    juga hijau, jadi saringan merah apel di repo tidak dipakai; mask buah, polybag, tanah murni MobileSAM.
+    Antarmuka sama dengan BoxSam: masks(rgb, boxes) -> [(mask bool HxW, skor)]."""
+
+    def __init__(self, checkpoint, device='cuda', imgsz=1024, gate_leaf=True):
+        import torch
+        from ultralytics.models.sam import Predictor as SAMPredictor
+        if device == 'cuda' and not torch.cuda.is_available():
+            device = 'cpu'
+        self.pred = SAMPredictor(overrides=dict(conf=0.25, task='segment', mode='predict', imgsz=int(imgsz),
+                                                model=str(checkpoint), save=False, verbose=False,
+                                                device=0 if device == 'cuda' else 'cpu'))
+        self.gate_leaf = gate_leaf
+        self.batch = max(1, int(os.environ.get('MRM1_MOBILESAM_BATCH', '8')))
+
+    @staticmethod
+    def green(rgb):
+        hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+        h, s, v = (hsv[..., i].astype(np.int16) for i in range(3))
+        return (h >= 30) & (h <= 90) & (s >= 50) & (v >= 25)
+
+    def masks(self, rgb, boxes):
+        if not boxes:
+            return []
+        hgt, wid = rgb.shape[:2]
+        import torch
+        self.pred.set_image(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))     # fitur gambar dihitung SEKALI
+        prompts = [[x0, y0, x1, y1] for _c, x0, y0, x1, y1 in boxes]
+        data, conf = [], []
+        # Prompt diproses per kelompok kecil: GPU 4 GB kehabisan memori bila puluhan kotak daun didekode sekaligus.
+        for i in range(0, len(prompts), self.batch):
+            chunk = prompts[i:i + self.batch]
+            with torch.inference_mode():
+                res = self.pred(bboxes=chunk)
+            if res and res[0].masks is not None and len(res[0].masks.data) == len(chunk):
+                data.extend(m > 0.5 for m in res[0].masks.data.cpu().numpy())
+                c = res[0].boxes.conf.cpu().numpy() if res[0].boxes is not None and len(res[0].boxes) == len(chunk) else np.ones(len(chunk))
+                conf.extend(float(x) for x in c)
+            else:
+                data.extend(np.zeros((hgt, wid), bool) for _ in chunk)
+                conf.extend(0.0 for _ in chunk)
+            del res
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        self.pred.reset_image()
+        green = self.green(rgb) if self.gate_leaf else None
+        out = []
+        for i, (c, x0, y0, x1, y1) in enumerate(boxes):
+            if i >= len(data):
+                out.append((np.zeros((hgt, wid), bool), 0.0))
+                continue
+            mask = np.asarray(data[i], bool)
+            if mask.shape != (hgt, wid):
+                mask = cv2.resize(mask.astype(np.uint8), (wid, hgt), interpolation=cv2.INTER_NEAREST) > 0
+            clip = np.zeros_like(mask)                       # potong tegas di batas kotak (seperti BoxSam / repo _clip)
+            clip[int(max(0, y0)):int(np.ceil(y1)) + 1, int(max(0, x0)):int(np.ceil(x1)) + 1] = True
+            mask &= clip
+            if green is not None and CLASSES[c] == 'daun':
+                mask &= green
+            out.append((mask, float(conf[i])))
         return out
 
 
@@ -459,7 +526,7 @@ def analyse(snapshot, sam, args):
                          for x0,y0,x1,y1 in fine.boxes.xyxy.cpu().numpy())
             if args.segment:
                 seg_masks.extend(segmentation_masks(fine, (h, w)))
-        (snapshot / ('labels_seg.txt' if args.segment else 'labels_pred.txt')).write_text(
+        (snapshot / args.labels).write_text(
             '\n'.join(lines) + ('\n' if lines else ''))
     boxes = load_boxes(snapshot / args.labels, rgb_full.shape[1], rgb_full.shape[0])
     scan_file = snapshot / 'scan.json'
@@ -681,6 +748,12 @@ def main():
     parser.add_argument('--conf', type=float, default=0.25)
     parser.add_argument('--sam-checkpoint', default=str(Path.home() / 'models' / 'sam_vit_b_01ec64.pth'))
     parser.add_argument('--device', default='cuda')
+    parser.add_argument('--segmenter', choices=['yolo', 'mobilesam', 'sam'], default='',
+                        help='yolo = mask YOLO-seg langsung; mobilesam = kotak YOLO -> MobileSAM (plant-recon-viewpoints); '
+                             'sam = kotak -> SAM ViT-B (lama). Kosong = ikuti --segment.')
+    parser.add_argument('--mobilesam-checkpoint', default=os.environ.get(
+        'MRM1_MOBILESAM', str(Path.home() / 'plant_ws' / 'models' / 'mobile_sam.pt')))
+    parser.add_argument('--sam-imgsz', type=int, default=1024)
     parser.add_argument('--voxel', type=float, default=0.01)
     parser.add_argument('--depth-band', type=float, default=0.3,
                         help='meter; titik di luar median+-band per box dibuang')
@@ -702,6 +775,12 @@ def main():
     parser.add_argument('--max-tilt-deg', type=float, default=50.0,
                         help='batas kemiringan kamera ke bawah saat mencari bidang lantai')
     args = parser.parse_args()
+    if args.segmenter == 'yolo':
+        args.segment = True
+    elif args.segmenter in ('mobilesam', 'sam'):
+        args.segment = False
+    if args.segmenter == 'mobilesam' and not args.model:
+        parser.error('--segmenter mobilesam memerlukan --model (kotak prompt dari YOLO melon)')
     if args.segment and not args.model:
         parser.error('--segment memerlukan --model checkpoint YOLOv8m-seg')
 
@@ -715,7 +794,14 @@ def main():
         if args.segment and args.yolo.task != 'segment':
             parser.error('--segment memerlukan checkpoint YOLO bertipe segmentasi')
         args.labels, args.out_name = ('labels_seg.txt', 'analysis_seg') if args.segment else ('labels_pred.txt', 'analysis_pred')
-    sam = None if args.segment else BoxSam(args.sam_checkpoint, device=args.device)
+        if args.segmenter == 'mobilesam':
+            args.labels, args.out_name = 'labels_mobilesam.txt', 'analysis_mobilesam'
+    if args.segment:
+        sam = None
+    elif args.segmenter == 'mobilesam':
+        sam = MobileBoxSam(args.mobilesam_checkpoint, device=args.device, imgsz=args.sam_imgsz)
+    else:
+        sam = BoxSam(args.sam_checkpoint, device=args.device)
     all_rows = []
     for snapshot in snapshots:
         rows = analyse(snapshot, sam, args)

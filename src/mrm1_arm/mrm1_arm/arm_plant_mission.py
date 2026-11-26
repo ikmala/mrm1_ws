@@ -100,6 +100,7 @@ class ArmPlantMission(Node):
         p = self.declare_parameter
         p('registry', str(WS / 'maps' / 'peta_Greenhouse_plants.json'))
         p('model', str(DEFAULT_MODEL))
+        p('semantic_segmenter', 'yolo')          # 'yolo' (mask YOLO-seg) | 'mobilesam' (kotak YOLO -> MobileSAM, plant-recon-viewpoints)
         p('plants', [''])
         p('semantic_map_path', '')
         p('integrated', False)
@@ -666,13 +667,17 @@ class ArmPlantMission(Node):
                 if (measurement.get('session_id') != root.name or measurement.get('plant_id') != plant_id
                         or not (measurement.get('samples') or no_sensor_ok) or measurement.get('sampled_while_inserted') is not True):
                     raise ValueError(f'{plant_id}: identitas/pembacaan sensor sesi tidak valid.')
-        self.status('processing', message='Semua tanaman selesai; memproses scan dan semantic map')
+        segmenter = str(self.get_parameter('semantic_segmenter').value)
+        segmenter = segmenter if segmenter in ('yolo', 'mobilesam') else 'yolo'
+        label = 'MobileSAM' if segmenter == 'mobilesam' else 'YOLOv8-seg'
+        self.status('processing', message=f'Semua tanaman selesai; memproses scan dan semantic map ({label})')
         commands = [
             ['bash', '-c', density_command() + ' ' + shlex.join([str(root),
              '--model', str(self.get_parameter('model').value),
-             '--segment', '--imgsz', '640', '--soil-imgsz', '1280'])],
+             '--segmenter', segmenter, '--imgsz', '640', '--soil-imgsz', '1280'])],
             ['ros2', 'run', 'mrm1_semantic_mapping', 'semantic_plant_map', str(root),
-             '--registry', self.get_parameter('registry').value, '--analysis', 'analysis_seg']]
+             '--registry', self.get_parameter('registry').value,
+             '--analysis', 'analysis_mobilesam' if segmenter == 'mobilesam' else 'analysis_seg']]
         for command in commands:
             run_clean(command, timeout=14400, check=True)
         path = root/'semantic_map'/'semantic_map.json'
@@ -686,7 +691,8 @@ class ArmPlantMission(Node):
             # YOLO (mis. gelap/polybag tak terlihat) hanya tidak masuk peta semantic -> peringatan.
             self.log(f'Semantic map parsial: tanaman belum masuk peta ({missing}); misi lengan tetap dianggap selesai.', error=True)
         info = json.loads((root/'mission_info.json').read_text())
-        doc.update(session_id=root.name, session_started_at=info['started'],
+        doc.update(session_id=root.name, session_started_at=info['started'], semantic_segmenter=segmenter,
+                   semantic_model=str(self.get_parameter('model').value),
                    soil_measurements_csv='../soil_measurements.csv',
                    generated_at=datetime.now().astimezone().isoformat())
         for plant in doc['plants']:

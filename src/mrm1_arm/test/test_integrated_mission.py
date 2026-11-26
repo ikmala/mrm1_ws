@@ -161,7 +161,7 @@ def test_final_map_links_actual_sensor_and_soil_target_to_same_session(tmp_path,
             out=root/'semantic_map';out.mkdir()
             (out/'semantic_map.json').write_text(json.dumps(dict(plants=[{'id':'A'},{'id':'B'}])))
     monkeypatch.setattr(mission, 'run_clean', process)
-    params=dict(session_dir=str(root),dry_run=False,registry='registry.json',model='custom_jetson.pt')
+    params=dict(session_dir=str(root),dry_run=False,registry='registry.json',model='custom_jetson.pt',semantic_segmenter='yolo')
     node=SimpleNamespace(get_parameter=lambda k:SimpleNamespace(value=params[k]),status=lambda *a,**k:None)
     mission.ArmPlantMission.generate_session_map(node,['A','B'])
     doc=json.loads((root/'semantic_map/semantic_map.json').read_text())
@@ -172,8 +172,17 @@ def test_final_map_links_actual_sensor_and_soil_target_to_same_session(tmp_path,
     assert len(commands)==2
     # Jalur checkpoint datang dari parameter 'model' (bisa Jetson), bukan lagi dikodekan keras.
     joined = ' '.join(commands[0])
-    assert '--segment' in joined and '--model custom_jetson.pt' in joined
+    assert '--segmenter yolo' in joined and '--model custom_jetson.pt' in joined
     assert commands[1][-2:] == ['--analysis', 'analysis_seg']
+    assert doc['semantic_segmenter'] == 'yolo'
+    # Mode MobileSAM: kotak YOLO -> MobileSAM, folder analisis terpisah.
+    params['semantic_segmenter'] = 'mobilesam'
+    import shutil; shutil.rmtree(root/'semantic_map'); commands.clear()
+    mission.ArmPlantMission.generate_session_map(node,['A','B'])
+    assert '--segmenter mobilesam' in ' '.join(commands[0])
+    assert commands[1][-2:] == ['--analysis', 'analysis_mobilesam']
+    assert json.loads((root/'semantic_map/semantic_map.json').read_text())['semantic_segmenter'] == 'mobilesam'
+    commands.clear(); commands.extend([None, None])
     (root/'B/soil_measurement.json').unlink()
     with pytest.raises(ValueError):mission.ArmPlantMission.generate_session_map(node,['A','B'])
     assert len(commands)==2

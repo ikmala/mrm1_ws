@@ -187,7 +187,7 @@ def test_optional_sensor_records_no_data_and_final_map_accepts_it(tmp_path, monk
             out = root / 'semantic_map'; out.mkdir(); (out / 'semantic_map.json').write_text(json.dumps(dict(plants=[{'id': 'A'}])))
     monkeypatch.setattr(mission, 'run_clean', process)
     def node_for(required):
-        params = dict(session_dir=str(root), dry_run=False, registry='r.json', model='m.pt', sensor_required=required)
+        params = dict(session_dir=str(root), dry_run=False, registry='r.json', model='m.pt', sensor_required=required, semantic_segmenter='yolo')
         return SimpleNamespace(get_parameter=lambda k: SimpleNamespace(value=params[k]), status=lambda *a, **k: None)
     with pytest.raises(ValueError): mission.ArmPlantMission.generate_session_map(node_for(True), ['A'])     # sensor wajib: tanpa data = tolak
     mission.ArmPlantMission.generate_session_map(node_for(False), ['A'])                                       # sensor opsional: diterima
