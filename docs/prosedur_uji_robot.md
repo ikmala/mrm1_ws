@@ -1,5 +1,14 @@
 # Prosedur uji robot: rantai Nav terjaga (nomor 6)
 
+> **Pembaruan 2026-11-27 (berlaku di atas isi lama):**
+> - Arsitektur: laptop = otak; aplikasi MRM -> Misi Terpadu. Robot berjalan sendiri dengan Nav2 (tidak lagi diangkat manual).
+> - Sebelum misi: Siapkan sistem; semua lencana hijau, termasuk **Servo kamera** (tilt diuji dari halaman Kamera).
+>   ESP32 servo di port USB 1-2.4.2/1-2.4.3; bila lencana merah periksa kabel lalu Siapkan sistem lagi.
+> - Pilih **Algoritma semantic** (YOLOv8-seg atau MobileSAM). Untuk perbandingan pakai `tools/bandingkan_semantic.py`.
+> - Setiap misi otomatis direkam (rosbag); putar ulang: `bash tools/putar_ulang_misi.sh <id_misi>`.
+> - Sensor NPK tidak dipakai (layanan dimatikan). Lampu greenhouse: foto harus > 45/255.
+> - E-stop fisik di tangan untuk setiap gerak.
+
 Status 2026-11-22: **belum dijalankan**; menunggu orang di robot.  Semua uji di bawah menggerakkan motor.  Jangan jalankan tanpa syarat umum.
 
 ## Syarat umum (semua wajib, sebelum uji apa pun)

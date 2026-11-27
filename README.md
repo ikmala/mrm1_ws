@@ -1,49 +1,49 @@
 # mrm1_ws
 
-Workspace ROS2 Humble untuk robot MRM1 (mobile manipulator).
+Workspace ROS 2 Humble robot MRM1 / GH-SR (mobile manipulator greenhouse melon).
 
-## Struktur package
+**Arsitektur yang dipakai (sejak 2026-11-26): laptop = otak.** Laptop menjalankan gateway dashboard (:9091), Nav2,
+semantic map, IK, target tanah, dan aplikasi MRM. Jetson Orin Nano (`mrm1-jetson`, Tailscale 100.124.25.87,
+LAN 192.168.198.199) menjalankan driver motor/lengan, lidar, kamera ZED (Zenoh ke laptop), servo kamera ESP32, dan gateway edge.
+Percobaan "semua di Jetson" (23-26 Nov) diarsipkan: `docs/arsitektur_jetson_penuh.md`.
 
-| Package            | Isi |
-|---------------------|-----|
-| `mrm1_description`  | URDF/xacro + mesh. Tanpa logic. |
-| `mrm1_algorithms`    | Algoritma murni (path smoother, IK, filter) -- **tanpa dependency ROS**, bisa di-unit-test tanpa node. |
-| `mrm1_msgs`          | Custom msg/srv/action. |
-| `mrm1_mobile`        | Node & launch khusus mobile base (nav2, odom bridge, scan filter). |
-| `mrm1_arm`           | Node & launch khusus arm. |
-| `mrm1_perception`    | Integrasi kamera (ZED SDK) + YOLO. |
-| `mrm1_bringup`       | Integrasi & launch utama (real + sim). Satu-satunya yang "tahu semua". |
-| `mrm1_firmware`      | Kode mikrokontroler (.ino) -- bukan package ROS (`COLCON_IGNORE`). |
-| `mrm1_dashboard`     | Gateway REST+WebSocket (:9091) untuk dashboard Electron MRM1 Monitor. |
+Dokumen utama:
+- `docs/PINDAH_LAPTOP_BARU.md` -- memasang di laptop baru (termasuk alamat yang harus diganti di Jetson)
+- `docs/catatan_perubahan_20261123_27.md` -- perubahan terakhir
+- `SOP_misi_scan_tanaman.md`, `docs/prosedur_uji_robot.md`, `docs/siap_produksi.md`
 
-`mobile`/`arm`/`perception` tidak saling depend satu sama lain, supaya bisa
-dites terpisah tanpa harus menyalakan seluruh stack.
+## Paket
 
-## Build
+| Paket | Isi |
+|---|---|
+| `mrm1_description` | URDF/xacro + mesh |
+| `mrm1_algorithms` | algoritma murni (IK, smoother, filter), tanpa ROS |
+| `mrm1_mobile` | basis: telemetri TCP, teleop TCP, Nav2 (`config/nav2_params.yaml`) |
+| `mrm1_arm` | lengan, IK, **worker misi `arm_plant_mission`**, `soil_target` |
+| `mrm1_perception` | kamera ZED (Zenoh), bridge servo ESP32 |
+| `mrm1_semantic_mapping` | snapshot RGB-D, `plant_density_offline` (YOLO / MobileSAM), `semantic_plant_map` |
+| `mrm1_dashboard` | symlink ke `~/MRM1/backend` (gateway REST+WebSocket :9091) |
+| `mrm1_firmware` | kode mikrokontroler (bukan paket ROS) |
 
+## Build dan tes
 ```bash
-source /opt/ros/humble/setup.bash
-cd mrm1_ws
-colcon build --symlink-install
-source install/setup.bash
+source /opt/ros/humble/setup.bash && cd ~/mrm1_ws && colcon build --symlink-install && source install/setup.bash
+bash tools/run_all_tests.sh
 ```
+`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` / `-p no:anyio` wajib untuk pytest (bentrok plugin anyio vs pytest 6.2.5 bawaan ROS;
+jangan upgrade pytest sistem).
 
-## Test algoritma (tanpa ROS)
+## Data
+- `captures/<sesi>/` foto RGB-D per tanaman + `semantic_map/` (mode semantic tercatat di `semantic_map.json`)
+- `hasil/soil_missions/<id>/` status, CSV, jejak, `diag.json`, **`rosbag/`** (rekaman otomatis tiap misi)
+- `maps/` peta Nav2 + registri tanaman (`peta_Greenhouse_plants.json`)
 
-```bash
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 colcon test --packages-select mrm1_algorithms
-colcon test-result --verbose
-```
-
-`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` WAJIB sejak `mrm1_dashboard` ada (fastapi
-nariknya `anyio`, yang pytest-plugin-nya butuh pytest>=7.2 -- bentrok sama
-pytest 6.2.5 bawaan sistem/ROS; TIDAK upgrade pytest langsung karena itu
-malah merusak `launch_testing`, dipakai paket Nav2).
+## Alat (`tools/`)
+- `putar_ulang_misi.sh <id_misi> [kecepatan]` -- putar ulang rosbag misi di RViz (domain 42)
+- `bandingkan_semantic.py <id_sesi>` -- YOLOv8-seg vs MobileSAM pada foto yang sama
+- `backup_push.sh` -- dorong kedua repo ke cadangan git di Jetson
+- `run_all_tests.sh`, `robot_preflight.py`, `kembali_ke_laptop.jetson.sh`
 
 ## Kinematik lengan (proposal TA Bab 3.3)
-
-- Rumus: `src/mrm1_algorithms/mrm1_algorithms/arm_kinematics.py` (Pers. 3.1-3.34, tanpa ROS).
-- Node laptop: `ros2 run mrm1_arm arm_ik_node` (target `/arm/ik_target`, default
-  `execute:=none` = hanya hitung) dan `ros2 run mrm1_arm arm_fk_verifier`.
-- Perhitungan lengkap: `docs/perhitungan_kinematik_lengan.md`
-  (generate ulang: `python3 tools/gen_arm_calc.py > docs/perhitungan_kinematik_lengan.md`).
+Rumus: `src/mrm1_algorithms/mrm1_algorithms/arm_kinematics.py`; perhitungan: `docs/perhitungan_kinematik_lengan.md`
+(`python3 tools/gen_arm_calc.py > docs/perhitungan_kinematik_lengan.md`).

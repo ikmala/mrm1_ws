@@ -1,5 +1,14 @@
 # MRM1 semantic 3-D map (laptop)
 
+> **Pembaruan 2026-11-27 -- jalur yang dipakai misi:** `plant_density_offline --segmenter {yolo|mobilesam}` lalu
+> `semantic_plant_map --analysis {analysis_seg|analysis_mobilesam}`.
+> - `yolo`: mask YOLOv8m-seg 4 kelas (daun, buah, polybag, tanah) langsung.
+> - `mobilesam`: kotak YOLO melon -> MobileSAM (`~/plant_ws/models/mobile_sam.pt`, ganti dengan `MRM1_MOBILESAM`),
+>   mengikuti `YoloPromptSam` repo plant-recon-viewpoints; mask daun disaring hijau HSV; prompt dibatch
+>   (`MRM1_MOBILESAM_BATCH`, bawaan 8) supaya muat di GPU 4 GB.
+> - Banding adil: `python3 ~/mrm1_ws/tools/bandingkan_semantic.py <id_sesi>`.
+> Bagian di bawah (YOLO-World + SAM, Zenoh) adalah dokumentasi awal; alamat Zenoh laptop lihat `docs/PINDAH_LAPTOP_BARU.md`.
+
 Paket ini tidak menjalankan inferensi pada Jetson. Ia menerima RGB, depth
 teregistrasi, dan intrinsics dari ZED2i melalui Zenoh (bukan DDS
 antar-mesin); melakukan deteksi kelas zero-shot dengan YOLO-World, membuat

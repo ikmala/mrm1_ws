@@ -1,3 +1,5 @@
+> **ARSIP (2026-11-26):** arsitektur ini DITINGGALKAN; sistem kembali ke laptop = otak. Lihat `~/mrm1_ws/docs/catatan_perubahan_20261123_27.md` dan `~/mrm1_ws/docs/PINDAH_LAPTOP_BARU.md`.
+
 # Arsitektur "semua di Jetson, aplikasi = tampilan" (2026-11-23)
 
 Keputusan operator: skema aplikasi LAMA (semua halaman lama) dipertahankan, tetapi SELURUH layanan berjalan di Jetson; laptop tidak lagi menjadi bagian sistem.  Halaman baru Nav Terjaga dan Misi Stasiun DIHAPUS dari aplikasi (kode backend-nya tetap ada di gateway edge, tanpa UI).
